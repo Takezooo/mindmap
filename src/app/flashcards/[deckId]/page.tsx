@@ -15,6 +15,7 @@ import {
 	CheckCircle2,
 	Clock3,
 	RotateCcw,
+	Shuffle,
 	Volume2,
 	VolumeX,
 	X,
@@ -48,6 +49,15 @@ import type {
 type StudyPhase = "ready" | "studying" | "completed";
 type SoundType = "reveal" | "correct" | "incorrect" | "complete";
 
+function shuffleFlashcards<T>(items: T[]): T[] {
+	const shuffled = [...items];
+	for (let index = shuffled.length - 1; index > 0; index -= 1) {
+		const randomIndex = Math.floor(Math.random() * (index + 1));
+		[shuffled[index], shuffled[randomIndex]] = [shuffled[randomIndex], shuffled[index]];
+	}
+	return shuffled;
+}
+
 export default function FlashcardDeckPage() {
 	const router = useRouter();
 	const params = useParams<{ deckId: string }>();
@@ -63,6 +73,8 @@ export default function FlashcardDeckPage() {
 
 	const [phase, setPhase] = useState<StudyPhase>("ready");
 	const [sessionId, setSessionId] = useState<string | null>(null);
+	const [shuffleEnabled, setShuffleEnabled] = useState(false);
+	const [studyCards, setStudyCards] = useState<Flashcard[]>([]);
 
 	const [currentIndex, setCurrentIndex] = useState(0);
 	const [revealed, setRevealed] = useState(false);
@@ -414,7 +426,7 @@ export default function FlashcardDeckPage() {
 		}
 	};
 
-	const currentCard = cards[currentIndex];
+	const currentCard = studyCards[currentIndex];
 
 	const startStudySession = async () => {
 		try {
@@ -428,6 +440,7 @@ export default function FlashcardDeckPage() {
 			const session = await createFlashcardSession(params.deckId);
 
 			setSessionId(session.id);
+			setStudyCards(shuffleEnabled ? shuffleFlashcards(cards) : [...cards]);
 			setCurrentIndex(0);
 			setReviewedCount(0);
 			setCorrectCount(0);
@@ -451,6 +464,25 @@ export default function FlashcardDeckPage() {
 		} finally {
 			setSubmitting(false);
 		}
+	};
+
+	const shuffleRemainingCards = () => {
+		if (
+			phase !== "studying" ||
+			submitting ||
+			completionPending ||
+			answerFeedback ||
+			currentIndex >= studyCards.length - 1
+		) return;
+
+		setStudyCards((previous) => [
+			...previous.slice(0, currentIndex),
+			...shuffleFlashcards(previous.slice(currentIndex)),
+		]);
+		setRevealed(false);
+		setObjectiveAnswer("");
+		setAnswerFeedback(null);
+		setCardStartedAt(Date.now());
 	};
 
 	const retrySessionCompletion = async () => {
@@ -483,7 +515,7 @@ export default function FlashcardDeckPage() {
 	const finishOrAdvance = async () => {
 		if (!sessionId || !currentCard) return;
 
-		if (currentIndex + 1 < cards.length) {
+		if (currentIndex + 1 < studyCards.length) {
 			setCurrentIndex((previous) => previous + 1);
 			setRevealed(false);
 			setObjectiveAnswer("");
@@ -634,7 +666,7 @@ export default function FlashcardDeckPage() {
 		playSound("reveal");
 	};
 
-	const progress = cards.length > 0 ? (reviewedCount / cards.length) * 100 : 0;
+	const progress = studyCards.length > 0 ? (reviewedCount / studyCards.length) * 100 : 0;
 
 	if (loading) {
 		return (
@@ -763,9 +795,20 @@ export default function FlashcardDeckPage() {
 
 						<div className="mt-6 border-t border-[#E7DDF0] pt-5 dark:border-[#51405F]">
 							<div className="flex flex-wrap items-center justify-between gap-3">
-								<p className="text-sm text-[#887B91] dark:text-[#B8A8C6]">
-									{cards.length} flashcard{cards.length === 1 ? "" : "s"}
-								</p>
+								<div className="flex flex-wrap items-center gap-3">
+									<p className="text-sm text-[#887B91] dark:text-[#B8A8C6]">
+										{cards.length} flashcard{cards.length === 1 ? "" : "s"}
+									</p>
+									<button
+										type="button"
+										onClick={() => setShuffleEnabled((previous) => !previous)}
+										aria-pressed={shuffleEnabled}
+										className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition ${shuffleEnabled ? "border-[#9B7EBD] bg-[#F1EAFB] text-[#6F527F] dark:bg-[#352B40] dark:text-[#DFCAF4]" : "border-[#E7DDF0] text-[#795F9B] hover:bg-[#F8F3FC] dark:border-[#51405F] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"}`}
+									>
+										<Shuffle size={14} />
+										Shuffle {shuffleEnabled ? "on" : "off"}
+									</button>
+								</div>
 								<button
 									type="button"
 									onClick={openCreateCard}
@@ -1032,12 +1075,22 @@ export default function FlashcardDeckPage() {
 									{deck.title}
 								</h1>
 								<p className="mt-1 text-xs text-[#887B91] dark:text-[#B8A8C6]">
-									Card {currentIndex + 1} of {cards.length}
+									Card {currentIndex + 1} of {studyCards.length}
 								</p>
 							</div>
 
-							<div className="shrink-0 text-right text-xs text-[#887B91] dark:text-[#B8A8C6]">
-								{reviewedCount} reviewed
+							<div className="flex shrink-0 items-center gap-3">
+								<span className="text-xs text-[#887B91] dark:text-[#B8A8C6]">{reviewedCount} reviewed</span>
+								<button
+									type="button"
+									onClick={shuffleRemainingCards}
+									disabled={submitting || completionPending || Boolean(answerFeedback) || currentIndex >= studyCards.length - 1}
+									title="Shuffle the current and remaining cards"
+									className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7DDF0] bg-white px-3 py-2 text-xs font-semibold text-[#795F9B] transition hover:bg-[#F8F3FC] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#51405F] dark:bg-[#241E2D] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+								>
+									<Shuffle size={14} />
+									Shuffle remaining
+								</button>
 							</div>
 						</div>
 
@@ -1047,7 +1100,7 @@ export default function FlashcardDeckPage() {
 							aria-label="Study progress"
 							aria-valuenow={reviewedCount}
 							aria-valuemin={0}
-							aria-valuemax={cards.length}
+							aria-valuemax={studyCards.length}
 						>
 							<div
 								className="study-progress-fill h-full rounded-full bg-[#9B7EBD] dark:bg-[#B18BCF]"
@@ -1167,7 +1220,7 @@ export default function FlashcardDeckPage() {
 								>
 									{submitting
 										? "Saving..."
-										: currentIndex + 1 < cards.length
+										: currentIndex + 1 < studyCards.length
 											? "Continue"
 											: "Finish session"}
 								</button>
