@@ -16,12 +16,118 @@ import MapTree from "@/components/sidebar/MapTree";
 import MapBackup from "@/components/mindmap/MapBackup";
 import HelpButton from "@/components/help/HelpButton";
 
-import { getFlashcardDecks, generateFlashcardsFromMap } from "@/lib/flashcards";
-import type { FlashcardDeck } from "@/types/flashcard";
+import {
+	createFlashcard,
+	createFlashcardDeck,
+	deleteFlashcardDeck,
+	getFlashcardDecks,
+	getFlashcards,
+} from "@/lib/flashcards";
+import type {
+	FlashcardDeck,
+	FlashcardDifficulty,
+	FlashcardOption,
+	FlashcardType,
+} from "@/types/flashcard";
+
+import type { Node } from "@xyflow/react";
+import type { MindMapNodeData } from "@/types/mindmap";
 
 import { useMindMapStore } from "@/stores/mindmap-store";
 
 type MobilePanel = "map" | "properties" | null;
+
+type GeneratedFlashcardDraft = {
+	id: string;
+	source_node_id: string;
+	source_map_id: string;
+	type: Exclude<FlashcardType, "custom">;
+	difficulty: FlashcardDifficulty;
+	front: string;
+	back: string;
+	options: FlashcardOption[];
+	correct_option_id: string | null;
+};
+
+const GENERATABLE_CARD_TYPES: {
+	value: Exclude<FlashcardType, "custom">;
+	label: string;
+}[] = [
+	{ value: "standard", label: "Standard" },
+	{ value: "multiple_choice", label: "Multiple choice" },
+	{ value: "fill_blank", label: "Fill in the blanks" },
+	{ value: "true_false", label: "True or false" },
+	{ value: "definition_term", label: "Definition and term" },
+];
+
+function buildFlashcardDraft(
+	node: Node<MindMapNodeData>,
+	type: Exclude<FlashcardType, "custom">,
+	difficulty: FlashcardDifficulty,
+	sourceNodes: Node<MindMapNodeData>[],
+	mapId: string,
+): GeneratedFlashcardDraft | null {
+	const title = node.data.title.trim();
+	const description = node.data.description.trim();
+
+	if (!title || !description) return null;
+
+	let front = description;
+	let back = title;
+	let options: FlashcardOption[] = [];
+	let correctOptionId: string | null = null;
+
+	if (type === "definition_term") {
+		front = `What term matches this definition?\\n\\n${description}`;
+	} else if (type === "fill_blank") {
+		const titleIndex = description.toLowerCase().indexOf(title.toLowerCase());
+
+		front =
+			titleIndex >= 0
+				? `${description.slice(0, titleIndex)}______${description.slice(titleIndex + title.length)}`
+				: `${description}\\n\\nTerm: ______`;
+	} else if (type === "true_false") {
+		front = `True or false: "${description}" describes "${title}".`;
+		back = "True";
+	} else if (type === "multiple_choice") {
+		const candidateTitles = Array.from(
+			new Set(
+				sourceNodes
+					.map((sourceNode) => sourceNode.data.title.trim())
+					.filter((candidate) => candidate.length > 0),
+			),
+		);
+
+		if (candidateTitles.length < 2) return null;
+
+		const optionTitles = [
+			title,
+			...candidateTitles.filter(
+				(candidate) => candidate.toLowerCase() !== title.toLowerCase(),
+			),
+		].slice(0, 4);
+
+		options = optionTitles.map((text) => ({
+			id: crypto.randomUUID(),
+			text,
+		}));
+		correctOptionId =
+			options.find((option) => option.text === title)?.id ?? null;
+		front = description;
+	}
+
+	return {
+		id: crypto.randomUUID(),
+		source_node_id: node.id,
+		source_map_id: mapId,
+		type,
+		difficulty,
+		front,
+		back,
+		options,
+		correct_option_id: correctOptionId,
+	};
+}
 
 export default function EditorPage() {
 	const router = useRouter();
@@ -57,6 +163,18 @@ export default function EditorPage() {
 		deckTitle: string;
 	} | null>(null);
 
+	const [cardCount, setCardCount] = useState(10);
+	const [selectedCardTypes, setSelectedCardTypes] = useState<
+		Exclude<FlashcardType, "custom">[]
+	>(["standard"]);
+	const [generationDifficulty, setGenerationDifficulty] =
+		useState<FlashcardDifficulty>("medium");
+	const [flashcardDrafts, setFlashcardDrafts] = useState<
+		GeneratedFlashcardDraft[]
+	>([]);
+	const [generationSkippedCount, setGenerationSkippedCount] = useState(0);
+	const [previewMode, setPreviewMode] = useState(false);
+
 	const addChild = useMindMapStore((state) => state.addChild);
 	const addParent = useMindMapStore((state) => state.addParent);
 
@@ -64,6 +182,9 @@ export default function EditorPage() {
 		setFlashcardDialogOpen(true);
 		setFlashcardError("");
 		setFlashcardResult(null);
+		setFlashcardDrafts([]);
+		setGenerationSkippedCount(0);
+		setPreviewMode(false);
 
 		const nodes = useMindMapStore.getState().nodes;
 
@@ -99,8 +220,17 @@ export default function EditorPage() {
 			return;
 		}
 
-		const currentNodes = useMindMapStore.getState().nodes;
+		if (selectedCardTypes.length === 0) {
+			setFlashcardError("Select at least one flashcard type.");
+			return;
+		}
 
+		if (!Number.isInteger(cardCount) || cardCount < 1 || cardCount > 100) {
+			setFlashcardError("Choose a card count between 1 and 100.");
+			return;
+		}
+
+		const currentNodes = useMindMapStore.getState().nodes;
 		const selectedNodes = currentNodes.filter((node) => node.selected);
 
 		const nodesToGenerate =
@@ -110,10 +240,16 @@ export default function EditorPage() {
 					: currentNodes.filter((node) => node.id === selectedNodeId)
 				: currentNodes;
 
-		const eligibleNodes = nodesToGenerate.filter(
-			(node) =>
-				node.data.title.trim().length > 0 &&
-				node.data.description.trim().length > 0,
+		const eligibleNodes = Array.from(
+			new Map(
+				nodesToGenerate
+					.filter(
+						(node) =>
+							node.data.title.trim().length > 0 &&
+							node.data.description.trim().length > 0,
+					)
+					.map((node) => [node.id, node]),
+			).values(),
 		);
 
 		if (eligibleNodes.length === 0) {
@@ -133,29 +269,207 @@ export default function EditorPage() {
 		setFlashcardResult(null);
 
 		try {
-			const result = await generateFlashcardsFromMap({
-				mapId: activeMapId,
-				mapTitle: activeMapTitle,
-				folderId: activeFolderId,
-				nodes: eligibleNodes,
-				deckId: deckMode === "existing" ? selectedDeckId : undefined,
-			});
+			let existingCards: Awaited<ReturnType<typeof getFlashcards>> = [];
 
-			setFlashcardResult({
-				generatedCount: result.generatedCount,
-				skippedCount: result.skippedCount,
-				deckTitle: result.deck.title,
-			});
-
-			if (result.generatedCount > 0) {
-				const updatedDecks = await getFlashcardDecks();
-				setFlashcardDecks(updatedDecks);
+			if (deckMode === "existing") {
+				existingCards = await getFlashcards(selectedDeckId);
 			}
+
+			const existingSourceNodeIds = new Set(
+				existingCards
+					.filter((card) => card.source_map_id === activeMapId)
+					.map((card) => card.source_node_id)
+					.filter((id): id is string => Boolean(id)),
+			);
+
+			const newNodes = eligibleNodes.filter(
+				(node) => !existingSourceNodeIds.has(node.id),
+			);
+
+			const drafts: GeneratedFlashcardDraft[] = [];
+
+			for (const node of newNodes) {
+				for (const type of selectedCardTypes) {
+					if (drafts.length >= cardCount) break;
+
+					const draft = buildFlashcardDraft(
+						node,
+						type,
+						generationDifficulty,
+						eligibleNodes,
+						activeMapId,
+					);
+
+					if (draft) drafts.push(draft);
+				}
+				if (drafts.length >= cardCount) break;
+			}
+
+			if (drafts.length === 0) {
+				throw new Error(
+					newNodes.length === 0
+						? "All eligible nodes already have cards in this deck for this map."
+						: "No cards could be generated. Multiple-choice cards need at least two distinct node titles.",
+				);
+			}
+
+			setFlashcardDrafts(drafts);
+			setGenerationSkippedCount(
+				eligibleNodes.length - newNodes.length,
+			);
+			setPreviewMode(true);
 		} catch (error) {
 			setFlashcardError(
 				error instanceof Error
 					? error.message
-					: "Failed to generate flashcards.",
+					: "Failed to generate flashcard previews.",
+			);
+		} finally {
+			setFlashcardLoading(false);
+		}
+	}
+
+	function updateFlashcardDraft(
+		draftId: string,
+		updates: Partial<Pick<GeneratedFlashcardDraft, "front" | "back">>,
+	) {
+		setFlashcardDrafts((current) =>
+			current.map((draft) =>
+				draft.id === draftId ? { ...draft, ...updates } : draft,
+			),
+		);
+	}
+
+	function updateFlashcardDraftOption(
+		draftId: string,
+		optionId: string,
+		text: string,
+	) {
+		setFlashcardDrafts((current) =>
+			current.map((draft) =>
+				draft.id === draftId
+					? {
+							...draft,
+							back:
+								draft.correct_option_id === optionId ? text : draft.back,
+							options: draft.options.map((option) =>
+								option.id === optionId ? { ...option, text } : option,
+							),
+						}
+					: draft,
+			),
+		);
+	}
+
+	function removeFlashcardDraft(draftId: string) {
+		setFlashcardDrafts((current) =>
+			current.filter((draft) => draft.id !== draftId),
+		);
+	}
+
+
+	async function handleSaveFlashcards() {
+		if (!activeMapId || flashcardDrafts.length === 0) {
+			setFlashcardError("There are no flashcard previews to save.");
+			return;
+		}
+
+		if (
+			flashcardDrafts.some(
+				(draft) =>
+					!draft.front.trim() ||
+					!draft.back.trim() ||
+					(draft.type === "multiple_choice" &&
+						(draft.options.length < 2 ||
+							draft.options.some((option) => !option.text.trim()) ||
+							!draft.correct_option_id ||
+							!draft.options.some(
+								(option) => option.id === draft.correct_option_id,
+							))),
+			)
+		) {
+			setFlashcardError(
+				"Every card needs a question and answer. Multiple-choice cards also need valid answer options.",
+			);
+			return;
+		}
+
+		setFlashcardLoading(true);
+		setFlashcardError("");
+
+		let createdDeck: FlashcardDeck | null = null;
+		let savedCount = 0;
+
+		try {
+			let targetDeck: FlashcardDeck;
+
+			if (deckMode === "new") {
+				createdDeck = await createFlashcardDeck({
+					title: `${activeMapTitle} Flashcards`,
+					description: `Generated from the mind map "${activeMapTitle}".`,
+					map_id: activeMapId,
+					folder_id: activeFolderId,
+				});
+				targetDeck = createdDeck;
+			} else {
+				const existingDeck = flashcardDecks.find(
+					(deck) => deck.id === selectedDeckId,
+				);
+				if (!existingDeck) {
+					throw new Error("The selected deck could not be found.");
+				}
+				targetDeck = existingDeck;
+			}
+
+			const existingCards = await getFlashcards(targetDeck.id);
+			let nextPosition =
+				Math.max(
+					-1,
+					...existingCards.map((card) => card.position ?? -1),
+				) + 1;
+
+			for (const draft of flashcardDrafts) {
+				await createFlashcard({
+					deck_id: targetDeck.id,
+					source_map_id: draft.source_map_id,
+					source_node_id: draft.source_node_id,
+					type: draft.type,
+					difficulty: draft.difficulty,
+					front: draft.front.trim(),
+					back: draft.back.trim(),
+					options: draft.options,
+					correct_option_id: draft.correct_option_id,
+					position: nextPosition,
+				});
+				nextPosition += 1;
+				savedCount += 1;
+			}
+
+			setFlashcardResult({
+				generatedCount: savedCount,
+				skippedCount: generationSkippedCount,
+				deckTitle: targetDeck.title,
+			});
+			setPreviewMode(false);
+			setFlashcardDrafts([]);
+
+			const updatedDecks = await getFlashcardDecks();
+			setFlashcardDecks(updatedDecks);
+		} catch (error) {
+			if (createdDeck && savedCount === 0) {
+				try {
+					await deleteFlashcardDeck(createdDeck.id);
+				} catch (cleanupError) {
+					console.error("Flashcard deck cleanup failed:", cleanupError);
+				}
+			}
+
+			setFlashcardError(
+					savedCount > 0
+						? `Only ${savedCount} of ${flashcardDrafts.length} cards were saved. ${error instanceof Error ? error.message : "Please try again."}`
+						: error instanceof Error
+							? error.message
+							: "Failed to save flashcards.",
 			);
 		} finally {
 			setFlashcardLoading(false);
@@ -510,180 +824,261 @@ export default function EditorPage() {
 				</div>
 			)}
 			{flashcardDialogOpen && (
-				<div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-4">
-					<div className="w-full max-w-md rounded-2xl border border-[#E7DDF0] bg-white p-5 shadow-xl dark:border-[#51405F] dark:bg-[#241E2D]">
-						<div className="mb-5 flex items-center justify-between">
+				<div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/40 p-3 sm:p-4">
+					<div className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[#E7DDF0] bg-white shadow-xl dark:border-[#51405F] dark:bg-[#241E2D]">
+						<div className="flex shrink-0 items-center justify-between border-b border-[#E7DDF0] px-5 py-4 dark:border-[#51405F]">
 							<div>
 								<h2 className="text-lg font-bold text-[#6F527F] dark:text-[#E8D9F5]">
-									Generate Flashcards
+									{flashcardResult
+									? "Flashcards saved"
+									: previewMode
+										? "Review generated cards"
+										: "Generate Flashcards"}
 								</h2>
-
 								<p className="mt-1 text-xs text-[#887B91] dark:text-[#B9A9C8]">
 									From {activeMapTitle}
 								</p>
 							</div>
-
 							<button
 								type="button"
 								onClick={() => setFlashcardDialogOpen(false)}
 								disabled={flashcardLoading}
 								className="rounded-lg p-2 text-[#887B91] hover:bg-[#F1EAFB] disabled:opacity-40 dark:hover:bg-[#40334E]"
+								aria-label="Close flashcard dialog"
 							>
 								<X size={18} />
 							</button>
 						</div>
 
-						{!flashcardResult && (
-							<>
-								{/* NODE SCOPE */}
+						<div className="min-h-0 flex-1 overflow-y-auto p-5">
+							{!flashcardResult && !previewMode && (
+								<>
+									<div className="mb-5">
+										<p className="mb-2 text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
+											Generate from
+										</p>
+										<div className="grid gap-2 sm:grid-cols-2">
+											{([
+												["all", "All eligible nodes"],
+												["selected", "Selected nodes"],
+											] as const).map(([value, label]) => (
+												<label key={value} className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
+													<input
+														type="radio"
+														name="generationScope"
+														checked={generationScope === value}
+														onChange={() => setGenerationScope(value)}
+														className="accent-[#9B7EBD]"
+													/>
+													{label}
+													</label>
+												))}
+										</div>
+										<p className="mt-2 text-xs text-[#887B91] dark:text-[#B9A9C8]">
+											Only nodes with both a title and description are included.
+										</p>
+									</div>
 
-								<div className="mb-5">
-									<p className="mb-2 text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
-										Generate from
-									</p>
-
-									<div className="space-y-2">
-										<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
+									<div className="mb-5 grid gap-4 sm:grid-cols-2">
+										<label className="block">
+											<span className="mb-2 block text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
+												Number of cards
+											</span>
 											<input
-												type="radio"
-												name="generationScope"
-												value="all"
-												checked={generationScope === "all"}
-												onChange={() => setGenerationScope("all")}
-												className="accent-[#9B7EBD]"
+												type="number"
+												min={1}
+												max={100}
+												value={cardCount}
+												onChange={(event) => setCardCount(Number(event.target.value))}
+												className="w-full rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]"
 											/>
-											All eligible nodes
 										</label>
-
-										<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
-											<input
-												type="radio"
-												name="generationScope"
-												value="selected"
-												checked={generationScope === "selected"}
-												onChange={() => setGenerationScope("selected")}
-												className="accent-[#9B7EBD]"
-											/>
-											Selected nodes
+										<label className="block">
+											<span className="mb-2 block text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
+												Difficulty
+											</span>
+											<select
+												value={generationDifficulty}
+												onChange={(event) => setGenerationDifficulty(event.target.value as FlashcardDifficulty)}
+												className="w-full rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]"
+											>
+												<option value="easy">Easy</option>
+												<option value="medium">Medium</option>
+												<option value="hard">Hard</option>
+											</select>
 										</label>
 									</div>
 
-									<p className="mt-2 text-xs text-[#887B91] dark:text-[#B9A9C8]">
-										Only nodes with both a title and description are included.
-									</p>
+									<div className="mb-5">
+										<p className="mb-2 text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
+											Flashcard types
+										</p>
+										<div className="grid gap-2 sm:grid-cols-2">
+											{GENERATABLE_CARD_TYPES.map((cardType) => (
+												<label key={cardType.value} className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
+													<input
+														type="checkbox"
+														checked={selectedCardTypes.includes(cardType.value)}
+														onChange={(event) => {
+															setSelectedCardTypes((current) =>
+																event.target.checked
+																? [...current, cardType.value]
+																: current.filter((type) => type !== cardType.value),
+															);
+														}}
+														className="accent-[#9B7EBD]"
+													/>
+													{cardType.label}
+													</label>
+											))}
+										</div>
+									</div>
+
+									<div className="mb-5">
+										<p className="mb-2 text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
+											Save flashcards to
+										</p>
+										<div className="space-y-2">
+											<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
+												<input type="radio" name="deckMode" checked={deckMode === "new"} onChange={() => setDeckMode("new")} className="accent-[#9B7EBD]" />
+												Create a new deck
+											</label>
+											<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
+												<input type="radio" name="deckMode" checked={deckMode === "existing"} onChange={() => setDeckMode("existing")} className="accent-[#9B7EBD]" />
+												Add to an existing deck
+											</label>
+										</div>
+										{deckMode === "existing" && (
+											<div className="mt-3">
+												{flashcardDecksLoading ? (
+													<p className="text-sm text-[#887B91]">Loading decks...</p>
+												) : flashcardDecks.length === 0 ? (
+													<p className="text-sm text-[#887B91]">No existing decks found. Create a new deck instead.</p>
+												) : (
+													<select
+														value={selectedDeckId}
+														onChange={(event) => setSelectedDeckId(event.target.value)}
+														className="w-full rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]"
+													>
+														<option value="">Select a deck</option>
+														{flashcardDecks.map((deck) => (
+															<option key={deck.id} value={deck.id}>{deck.title}</option>
+														))}
+													</select>
+												)}
+											</div>
+										)}
 								</div>
 
-								{/* DECK DESTINATION */}
-
-								<div className="mb-5">
-									<p className="mb-2 text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
-										Save flashcards to
+									<p className="rounded-lg bg-[#FAF7FF] p-3 text-xs text-[#887B91] dark:bg-[#30283C] dark:text-[#B9A9C8]">
+										Generation uses rule-based templates and the text already in your mind-map nodes; it does not call an AI service. Review every draft before saving. Multiple-choice distractors are taken from other node titles.
 									</p>
+								</>
+							)}
 
-									<div className="space-y-2">
-										<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
-											<input
-												type="radio"
-												name="deckMode"
-												checked={deckMode === "new"}
-												onChange={() => setDeckMode("new")}
-												className="accent-[#9B7EBD]"
-											/>
-											Create a new deck
-										</label>
-
-										<label className="flex cursor-pointer items-center gap-3 rounded-lg border border-[#E7DDF0] p-3 text-sm dark:border-[#51405F] dark:text-[#E8D9F5]">
-											<input
-												type="radio"
-												name="deckMode"
-												checked={deckMode === "existing"}
-												onChange={() => setDeckMode("existing")}
-												className="accent-[#9B7EBD]"
-											/>
-											Add to an existing deck
-										</label>
+							{previewMode && !flashcardResult && (
+								<div className="space-y-4">
+									<div className="flex flex-wrap items-center justify-between gap-2">
+										<div>
+											<p className="text-sm font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
+												{flashcardDrafts.length} draft cards (requested {cardCount})
+											</p>
+											<p className="text-xs text-[#887B91] dark:text-[#B9A9C8]">
+												{generationSkippedCount} previously generated source nodes skipped
+											</p>
+										</div>
+										<button
+											type="button"
+											onClick={() => {
+												setPreviewMode(false);
+												setFlashcardDrafts([]);
+												setFlashcardError("");
+												}}
+											className="text-sm font-medium text-[#6F527F] hover:underline dark:text-[#E8D9F5]"
+										>
+											Change settings
+										</button>
 									</div>
 
-									{deckMode === "existing" && (
-										<div className="mt-3">
-											{flashcardDecksLoading ? (
-												<p className="text-sm text-[#887B91]">
-													Loading decks...
-												</p>
-											) : flashcardDecks.length === 0 ? (
-												<p className="text-sm text-[#887B91]">
-													No existing decks found. Create a new deck instead.
-												</p>
-											) : (
-												<select
-													value={selectedDeckId}
-													onChange={(event) =>
-														setSelectedDeckId(event.target.value)
-													}
-													className="w-full rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]"
-												>
-													<option value="">Select a deck</option>
-
-													{flashcardDecks.map((deck) => (
-														<option key={deck.id} value={deck.id}>
-															{deck.title}
-														</option>
+									{flashcardDrafts.map((draft, index) => (
+										<div key={draft.id} className="rounded-xl border border-[#E7DDF0] p-4 dark:border-[#51405F]">
+											<div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+												<div className="flex flex-wrap items-center gap-2">
+													<span className="text-xs font-semibold text-[#6F527F] dark:text-[#E8D9F5]">Card {index + 1}</span>
+													<span className="rounded-full bg-[#F1EAFB] px-2 py-1 text-[11px] text-[#6F527F] dark:bg-[#40334E] dark:text-[#E8D9F5]">{draft.type.replaceAll("_", " ")}</span>
+													<span className="text-[11px] text-[#887B91] dark:text-[#B9A9C8]">{draft.difficulty}</span>
+												</div>
+												<div className="flex gap-3">
+																	<button type="button" onClick={() => removeFlashcardDraft(draft.id)} className="text-xs font-medium text-red-600 hover:underline dark:text-red-300">Delete</button>
+												</div>
+											</div>
+											<label className="mb-3 block">
+												<span className="mb-1 block text-xs font-medium text-[#887B91] dark:text-[#B9A9C8]">Question / front</span>
+												<textarea value={draft.front} onChange={(event) => updateFlashcardDraft(draft.id, { front: event.target.value })} rows={3} className="w-full resize-y rounded-lg border border-[#DCCBE8] bg-white px-3 py-2 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]" />
+											</label>
+											{draft.type === "multiple_choice" && (
+												<div className="mb-3">
+													<p className="mb-2 text-xs font-medium text-[#887B91] dark:text-[#B9A9C8]">Answer options (the correct answer is selected)</p>
+													<div className="space-y-2">
+														{draft.options.map((option) => (
+															<label key={option.id} className="flex items-center gap-2">
+																<span className="w-14 shrink-0 text-[11px] text-[#887B91] dark:text-[#B9A9C8]">{option.id === draft.correct_option_id ? "Correct" : "Option"}</span>
+																<input
+																	type="text"
+																	value={option.text}
+																	onChange={(event) => updateFlashcardDraftOption(draft.id, option.id, event.target.value)}
+																	className="min-w-0 flex-1 rounded-lg border border-[#DCCBE8] bg-white px-3 py-2 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]"
+																/>
+															</label>
 													))}
-												</select>
+													</div>
+												</div>
 											)}
+											<label className="block">
+												<span className="mb-1 block text-xs font-medium text-[#887B91] dark:text-[#B9A9C8]">Answer / back</span>
+												<textarea value={draft.back} onChange={(event) => updateFlashcardDraft(draft.id, { back: event.target.value })} rows={2} className="w-full resize-y rounded-lg border border-[#DCCBE8] bg-white px-3 py-2 text-sm text-[#3F3545] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#30283C] dark:text-[#E8D9F5]" />
+											</label>
 										</div>
+									))}
+									{flashcardDrafts.length === 0 && (
+										<p className="rounded-lg border border-dashed border-[#DCCBE8] p-6 text-center text-sm text-[#887B91] dark:border-[#51405F] dark:text-[#B9A9C8]">All draft cards have been removed. Go back to settings to generate another set.</p>
 									)}
 								</div>
-							</>
-						)}
+							)}
 
-						{/* ERROR */}
+							{flashcardResult && (
+								<div className="rounded-xl border border-[#DCCBE8] bg-[#FAF7FF] p-4 dark:border-[#51405F] dark:bg-[#30283C]">
+									<h3 className="font-semibold text-[#6F527F] dark:text-[#E8D9F5]">Generation complete</h3>
+									<p className="mt-1 text-sm text-[#887B91] dark:text-[#B9A9C8]">{flashcardResult.deckTitle}</p>
+									<div className="mt-4 grid grid-cols-2 gap-3">
+										<div className="rounded-lg bg-white p-3 dark:bg-[#241E2D]">
+											<p className="text-2xl font-bold text-[#6F527F] dark:text-[#E8D9F5]">{flashcardResult.generatedCount}</p>
+											<p className="text-xs text-[#887B91]">Cards saved</p>
+										</div>
+										<div className="rounded-lg bg-white p-3 dark:bg-[#241E2D]">
+											<p className="text-2xl font-bold text-[#6F527F] dark:text-[#E8D9F5]">{flashcardResult.skippedCount}</p>
+											<p className="text-xs text-[#887B91]">Existing source nodes skipped</p>
+										</div>
+									</div>
+								</div>
+							)}
+						</div>
 
 						{flashcardError && (
-							<div className="mb-4 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
+							<div className="mx-5 mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-600 dark:border-red-900 dark:bg-red-950/30 dark:text-red-300">
 								{flashcardError}
 							</div>
 						)}
 
-						{/* RESULT */}
-
-						{flashcardResult && (
-							<div className="mb-5 rounded-xl border border-[#DCCBE8] bg-[#FAF7FF] p-4 dark:border-[#51405F] dark:bg-[#30283C]">
-								<h3 className="font-semibold text-[#6F527F] dark:text-[#E8D9F5]">
-									Generation complete
-								</h3>
-
-								<p className="mt-1 text-sm text-[#887B91] dark:text-[#B9A9C8]">
-									{flashcardResult.deckTitle}
-								</p>
-
-								<div className="mt-4 grid grid-cols-2 gap-3">
-									<div className="rounded-lg bg-white p-3 dark:bg-[#241E2D]">
-										<p className="text-2xl font-bold text-[#6F527F] dark:text-[#E8D9F5]">
-											{flashcardResult.generatedCount}
-										</p>
-										<p className="text-xs text-[#887B91]">Cards generated</p>
-									</div>
-
-									<div className="rounded-lg bg-white p-3 dark:bg-[#241E2D]">
-										<p className="text-2xl font-bold text-[#6F527F] dark:text-[#E8D9F5]">
-											{flashcardResult.skippedCount}
-										</p>
-										<p className="text-xs text-[#887B91]">Nodes skipped</p>
-									</div>
-								</div>
-							</div>
-						)}
-
-						{/* ACTIONS */}
-
-						<div className="flex justify-end gap-2">
+						<div className="flex shrink-0 justify-end gap-2 border-t border-[#E7DDF0] px-5 py-4 dark:border-[#51405F]">
 							<button
 								type="button"
 								onClick={() => {
 									setFlashcardDialogOpen(false);
 									setFlashcardError("");
 									setFlashcardResult(null);
+									setFlashcardDrafts([]);
+									setPreviewMode(false);
 								}}
 								disabled={flashcardLoading}
 								className="rounded-lg border border-[#DCCBE8] px-4 py-2 text-sm font-medium text-[#6F527F] hover:bg-[#F1EAFB] disabled:opacity-40 dark:border-[#51405F] dark:text-[#E8D9F5] dark:hover:bg-[#40334E]"
@@ -691,20 +1086,25 @@ export default function EditorPage() {
 								{flashcardResult ? "Close" : "Cancel"}
 							</button>
 
-							{!flashcardResult && (
+							{!flashcardResult && !previewMode && (
 								<button
 									type="button"
 									onClick={handleGenerateFlashcards}
-									disabled={
-										flashcardLoading ||
-										flashcardDecksLoading ||
-										!activeMapId ||
-										(deckMode === "existing" &&
-											(!selectedDeckId || flashcardDecks.length === 0))
-									}
+									disabled={flashcardLoading || flashcardDecksLoading || !activeMapId || (deckMode === "existing" && (!selectedDeckId || flashcardDecks.length === 0))}
 									className="rounded-lg bg-[#9B7EBD] px-4 py-2 text-sm font-semibold text-white hover:bg-[#6F527F] disabled:cursor-not-allowed disabled:opacity-50"
 								>
-									{flashcardLoading ? "Generating..." : "Generate"}
+									{flashcardLoading ? "Preparing..." : "Generate preview"}
+								</button>
+							)}
+
+							{previewMode && (
+								<button
+									type="button"
+									onClick={handleSaveFlashcards}
+									disabled={flashcardLoading || flashcardDrafts.length === 0}
+									className="rounded-lg bg-[#9B7EBD] px-4 py-2 text-sm font-semibold text-white hover:bg-[#6F527F] disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									{flashcardLoading ? "Saving..." : `Save ${flashcardDrafts.length} cards`}
 								</button>
 							)}
 						</div>
