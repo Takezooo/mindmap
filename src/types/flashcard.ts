@@ -1,7 +1,9 @@
 export type FlashcardType =
 	| "standard"
-	| "fill_blank"
 	| "multiple_choice"
+	| "fill_blank"
+	| "true_false"
+	| "definition_term"
 	| "custom";
 
 export interface FlashcardOption {
@@ -20,15 +22,19 @@ export interface FlashcardDeck {
 	updated_at: string;
 }
 
+export type FlashcardDifficulty = "easy" | "medium" | "hard";
+
 export interface Flashcard {
 	id: string;
 	deck_id: string;
 	source_map_id: string | null;
 	source_node_id: string | null;
 	type: FlashcardType;
+	difficulty: FlashcardDifficulty;
 	front: string;
 	back: string;
 	options: FlashcardOption[];
+	correct_option_id: string | null;
 	position: number;
 	created_at: string;
 	updated_at: string;
@@ -63,9 +69,11 @@ export interface CreateFlashcardInput {
 	source_map_id?: string | null;
 	source_node_id?: string | null;
 	type: FlashcardType;
+	difficulty?: FlashcardDifficulty;
 	front: string;
 	back: string;
 	options?: FlashcardOption[];
+	correct_option_id?: string | null;
 	position?: number;
 }
 

@@ -188,14 +188,34 @@ export const useMindMapStore = create<MindMapState>()(
 							(node) => node.data.parentId === parentId,
 						);
 
+						// Use the parent's rendered dimensions so resized nodes are respected.
+						const parentWidth =
+							parent.measured?.width ??
+							parent.width ??
+							(typeof parent.style?.width === "number"
+								? parent.style.width
+								: 180);
+						const parentHeight =
+							parent.measured?.height ??
+							parent.height ??
+							(typeof parent.style?.height === "number"
+								? parent.style.height
+								: 80);
+
+						const childHeight = 80;
+						const horizontalGap = 60;
+						const verticalGap = 40;
 						const id = crypto.randomUUID();
 
 						const child: Node<MindMapNodeData> = {
 							id,
 							type: "mindMap",
 							position: {
-								x: parent.position.x + 300,
-								y: parent.position.y + children.length * 140,
+								x: parent.position.x + parentWidth + horizontalGap,
+								y:
+									parent.position.y +
+									Math.max(0, (parentHeight - childHeight) / 2) +
+									children.length * (childHeight + verticalGap),
 							},
 							data: {
 								title: "New Node",

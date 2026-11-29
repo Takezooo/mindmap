@@ -6,10 +6,16 @@ import { useParams, useRouter } from "next/navigation";
 import {
 	ArrowLeft,
 	BookOpen,
+	Copy,
+	Plus,
+	Pencil,
+	Save,
+	Trash2,
 	Check,
 	CheckCircle2,
 	Clock3,
 	RotateCcw,
+	Shuffle,
 	Volume2,
 	VolumeX,
 	X,
@@ -20,21 +26,40 @@ import ThemeToggle from "@/components/theme/ThemeToggle";
 
 import {
 	completeFlashcardSession,
+	createFlashcard,
 	createFlashcardSession,
+	deleteFlashcard,
 	getFlashcardDeck,
 	getFlashcards,
 	getFlashcardSessionSummary,
 	recordFlashcardReview,
+	updateFlashcard,
+	updateFlashcardDeck,
 } from "@/lib/flashcards";
 
 import type {
 	Flashcard,
 	FlashcardDeck,
 	FlashcardSessionSummary,
+	FlashcardType,
+	FlashcardDifficulty,
+	FlashcardOption,
 } from "@/types/flashcard";
 
 type StudyPhase = "ready" | "studying" | "completed";
 type SoundType = "reveal" | "correct" | "incorrect" | "complete";
+
+function shuffleFlashcards<T>(items: T[]): T[] {
+	const shuffled = [...items];
+	for (let index = shuffled.length - 1; index > 0; index -= 1) {
+		const randomIndex = Math.floor(Math.random() * (index + 1));
+		[shuffled[index], shuffled[randomIndex]] = [
+			shuffled[randomIndex],
+			shuffled[index],
+		];
+	}
+	return shuffled;
+}
 
 export default function FlashcardDeckPage() {
 	const router = useRouter();
@@ -44,12 +69,26 @@ export default function FlashcardDeckPage() {
 	const [cards, setCards] = useState<Flashcard[]>([]);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState("");
+	const [titleEditing, setTitleEditing] = useState(false);
+	const [titleDraft, setTitleDraft] = useState("");
+	const [titleSaving, setTitleSaving] = useState(false);
+	const [titleError, setTitleError] = useState("");
+
+	const [leaveModalOpen, setLeaveModalOpen] = useState(false);
 
 	const [phase, setPhase] = useState<StudyPhase>("ready");
 	const [sessionId, setSessionId] = useState<string | null>(null);
+	const [shuffleEnabled, setShuffleEnabled] = useState(false);
+	const [studyCards, setStudyCards] = useState<Flashcard[]>([]);
 
 	const [currentIndex, setCurrentIndex] = useState(0);
 	const [revealed, setRevealed] = useState(false);
+	const [objectiveAnswer, setObjectiveAnswer] = useState("");
+	const [answerFeedback, setAnswerFeedback] = useState<{
+		isCorrect: boolean;
+		userAnswer: string;
+		correctAnswer: string;
+	} | null>(null);
 	const [submitting, setSubmitting] = useState(false);
 	const [completionPending, setCompletionPending] = useState(false);
 
@@ -61,8 +100,70 @@ export default function FlashcardDeckPage() {
 
 	const [cardStartedAt, setCardStartedAt] = useState<number | null>(null);
 	const [soundEnabled, setSoundEnabled] = useState(true);
+	const [cardEditorOpen, setCardEditorOpen] = useState(false);
+	const [editingCardId, setEditingCardId] = useState<string | null>(null);
+	const [cardType, setCardType] = useState<FlashcardType>("standard");
+	const [cardDifficulty, setCardDifficulty] =
+		useState<FlashcardDifficulty>("medium");
+	const [cardFront, setCardFront] = useState("");
+	const [cardBack, setCardBack] = useState("");
+	const [cardOptions, setCardOptions] = useState<FlashcardOption[]>([
+		{ id: crypto.randomUUID(), text: "" },
+		{ id: crypto.randomUUID(), text: "" },
+		{ id: crypto.randomUUID(), text: "" },
+		{ id: crypto.randomUUID(), text: "" },
+	]);
+	const [correctOptionId, setCorrectOptionId] = useState<string>("");
+	const [cardSaving, setCardSaving] = useState(false);
+	const [cardError, setCardError] = useState("");
 
 	const audioContextRef = useRef<AudioContext | null>(null);
+
+	const openTitleEditor = () => {
+		if (!deck) return;
+		setTitleDraft(deck.title);
+		setTitleError("");
+		setTitleEditing(true);
+	};
+
+	const cancelTitleEdit = () => {
+		setTitleDraft(deck?.title ?? "");
+		setTitleError("");
+		setTitleEditing(false);
+	};
+
+	const saveDeckTitle = async () => {
+		if (!deck) return;
+		const nextTitle = titleDraft.trim();
+		if (!nextTitle) {
+			setTitleError("Deck title cannot be empty.");
+			return;
+		}
+		if (nextTitle === deck.title) {
+			setTitleEditing(false);
+			setTitleError("");
+			return;
+		}
+
+		try {
+			setTitleSaving(true);
+			setTitleError("");
+			await updateFlashcardDeck(deck.id, { title: nextTitle });
+			setDeck((current) =>
+				current ? { ...current, title: nextTitle } : current,
+			);
+			setTitleEditing(false);
+		} catch (saveError) {
+			console.error(saveError);
+			setTitleError(
+				saveError instanceof Error
+					? saveError.message
+					: "Unable to update the deck title.",
+			);
+		} finally {
+			setTitleSaving(false);
+		}
+	};
 
 	const loadDeck = useCallback(async () => {
 		try {
@@ -102,6 +203,22 @@ export default function FlashcardDeckPage() {
 
 		setSoundEnabled(savedPreference !== "off");
 	}, []);
+
+	useEffect(() => {
+		if (!leaveModalOpen) return;
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setLeaveModalOpen(false);
+			}
+		};
+
+		window.addEventListener("keydown", handleKeyDown);
+
+		return () => {
+			window.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [leaveModalOpen]);
 
 	const playSound = useCallback(
 		(type: SoundType) => {
@@ -187,7 +304,150 @@ export default function FlashcardDeckPage() {
 		});
 	};
 
-	const currentCard = cards[currentIndex];
+	const resetCardEditor = () => {
+		setEditingCardId(null);
+		setCardType("standard");
+		setCardDifficulty("medium");
+		setCardFront("");
+		setCardBack("");
+		const options = Array.from({ length: 4 }, () => ({
+			id: crypto.randomUUID(),
+			text: "",
+		}));
+		setCardOptions(options);
+		setCorrectOptionId(options[0].id);
+		setCardError("");
+	};
+
+	const openCreateCard = () => {
+		resetCardEditor();
+		setCardEditorOpen(true);
+	};
+
+	const openEditCard = (card: Flashcard) => {
+		setEditingCardId(card.id);
+		setCardType(card.type);
+		setCardDifficulty(card.difficulty ?? "medium");
+		setCardFront(card.front);
+		setCardBack(card.back);
+		const options = card.options?.length
+			? card.options.map((option) => ({ ...option }))
+			: [
+					{ id: crypto.randomUUID(), text: "" },
+					{ id: crypto.randomUUID(), text: "" },
+				];
+		setCardOptions(options);
+		setCorrectOptionId(card.correct_option_id ?? options[0]?.id ?? "");
+		setCardError("");
+		setCardEditorOpen(true);
+	};
+
+	const saveCard = async () => {
+		const front = cardFront.trim();
+		const back = cardBack.trim();
+		if (!front || !back) {
+			setCardError("Question and answer are required.");
+			return;
+		}
+		const options =
+			cardType === "multiple_choice"
+				? cardOptions
+						.filter((option) => option.text.trim())
+						.map((option) => ({ ...option, text: option.text.trim() }))
+				: [];
+		if (cardType === "multiple_choice" && options.length < 2) {
+			setCardError("Multiple-choice cards need at least two options.");
+			return;
+		}
+		if (
+			cardType === "multiple_choice" &&
+			!options.some((option) => option.id === correctOptionId)
+		) {
+			setCardError("Select the correct option.");
+			return;
+		}
+		const payload = {
+			deck_id: params.deckId,
+			source_map_id: null,
+			source_node_id: null,
+			type: cardType,
+			difficulty: cardDifficulty,
+			front,
+			back,
+			options,
+			correct_option_id:
+				cardType === "multiple_choice" ? correctOptionId : null,
+			position: editingCardId
+				? (cards.find((card) => card.id === editingCardId)?.position ??
+					cards.length)
+				: cards.length,
+		};
+		try {
+			setCardSaving(true);
+			setCardError("");
+			if (editingCardId) await updateFlashcard(editingCardId, payload);
+			else await createFlashcard(payload);
+			await loadDeck();
+			setCardEditorOpen(false);
+			resetCardEditor();
+		} catch (err) {
+			console.error(err);
+			setCardError(
+				err instanceof Error ? err.message : "Unable to save this flashcard.",
+			);
+		} finally {
+			setCardSaving(false);
+		}
+	};
+
+	const duplicateCard = async (card: Flashcard) => {
+		try {
+			setCardSaving(true);
+			setCardError("");
+			await createFlashcard({
+				deck_id: params.deckId,
+				source_map_id: card.source_map_id,
+				source_node_id: null,
+				type: card.type,
+				difficulty: card.difficulty ?? "medium",
+				front: card.front,
+				back: card.back,
+				options: card.options ?? [],
+				correct_option_id: card.correct_option_id ?? null,
+				position: cards.length,
+			});
+			await loadDeck();
+		} catch (err) {
+			console.error(err);
+			setCardError(
+				err instanceof Error
+					? err.message
+					: "Unable to duplicate this flashcard.",
+			);
+		} finally {
+			setCardSaving(false);
+		}
+	};
+
+	const removeCard = async (card: Flashcard) => {
+		if (!window.confirm("Delete this flashcard? This cannot be undone."))
+			return;
+		try {
+			setCardSaving(true);
+			setCardError("");
+			await deleteFlashcard(card.id);
+			await loadDeck();
+		} catch (err) {
+			console.error(err);
+			setCardError(
+				err instanceof Error ? err.message : "Unable to delete this flashcard.",
+			);
+		} finally {
+			setCardSaving(false);
+		}
+	};
+
+	const currentCard = studyCards[currentIndex];
 
 	const startStudySession = async () => {
 		try {
@@ -201,11 +461,14 @@ export default function FlashcardDeckPage() {
 			const session = await createFlashcardSession(params.deckId);
 
 			setSessionId(session.id);
+			setStudyCards(shuffleEnabled ? shuffleFlashcards(cards) : [...cards]);
 			setCurrentIndex(0);
 			setReviewedCount(0);
 			setCorrectCount(0);
 			setIncorrectCount(0);
 			setRevealed(false);
+			setObjectiveAnswer("");
+			setAnswerFeedback(null);
 			setSummary(null);
 			setCompletionPending(false);
 			setCardStartedAt(Date.now());
@@ -222,6 +485,26 @@ export default function FlashcardDeckPage() {
 		} finally {
 			setSubmitting(false);
 		}
+	};
+
+	const shuffleRemainingCards = () => {
+		if (
+			phase !== "studying" ||
+			submitting ||
+			completionPending ||
+			answerFeedback ||
+			currentIndex >= studyCards.length - 1
+		)
+			return;
+
+		setStudyCards((previous) => [
+			...previous.slice(0, currentIndex),
+			...shuffleFlashcards(previous.slice(currentIndex)),
+		]);
+		setRevealed(false);
+		setObjectiveAnswer("");
+		setAnswerFeedback(null);
+		setCardStartedAt(Date.now());
 	};
 
 	const retrySessionCompletion = async () => {
@@ -248,18 +531,54 @@ export default function FlashcardDeckPage() {
 		}
 	};
 
-	const submitAnswer = async (isCorrect: boolean) => {
-		if (
-			!sessionId ||
-			!currentCard ||
-			!revealed ||
-			submitting ||
-			completionPending
-		) {
+	const normalizeAnswer = (value: string) =>
+		value.trim().toLocaleLowerCase().replace(/\s+/g, " ");
+
+	const finishOrAdvance = async () => {
+		if (!sessionId || !currentCard) return;
+
+		if (currentIndex + 1 < studyCards.length) {
+			setCurrentIndex((previous) => previous + 1);
+			setRevealed(false);
+			setObjectiveAnswer("");
+			setAnswerFeedback(null);
+			setCardStartedAt(Date.now());
 			return;
 		}
 
-		playSound(isCorrect ? "correct" : "incorrect");
+		setCompletionPending(true);
+
+		try {
+			const completed = await completeFlashcardSession(sessionId);
+			const sessionSummary = await getFlashcardSessionSummary(completed.id);
+
+			setSummary(sessionSummary);
+			setCompletionPending(false);
+			setPhase("completed");
+			playSound("complete");
+		} catch (completionError) {
+			console.error(completionError);
+			setError(
+				"Your final answer has been saved, but the results could not be loaded. Try again.",
+			);
+		}
+	};
+
+	const recordAnswer = async (
+		isCorrect: boolean,
+		userAnswer: string | null,
+		showFeedback: boolean,
+		correctAnswer = currentCard?.back ?? "",
+	) => {
+		if (
+			!sessionId ||
+			!currentCard ||
+			submitting ||
+			completionPending ||
+			answerFeedback
+		) {
+			return;
+		}
 
 		try {
 			setSubmitting(true);
@@ -271,7 +590,7 @@ export default function FlashcardDeckPage() {
 				cardId: currentCard.id,
 				sessionId,
 				isCorrect,
-				userAnswer: null,
+				userAnswer,
 				responseTimeMs,
 			});
 
@@ -279,36 +598,23 @@ export default function FlashcardDeckPage() {
 
 			if (isCorrect) {
 				setCorrectCount((previous) => previous + 1);
+				playSound("correct");
 			} else {
 				setIncorrectCount((previous) => previous + 1);
+				playSound("incorrect");
 			}
 
-			if (currentIndex + 1 < cards.length) {
-				setCurrentIndex((previous) => previous + 1);
-				setRevealed(false);
-				setCardStartedAt(Date.now());
+			if (showFeedback) {
+				setAnswerFeedback({
+					isCorrect,
+					userAnswer: userAnswer ?? "",
+					correctAnswer,
+				});
 			} else {
-				setCompletionPending(true);
-
-				try {
-					const completed = await completeFlashcardSession(sessionId);
-
-					const sessionSummary = await getFlashcardSessionSummary(completed.id);
-
-					setSummary(sessionSummary);
-					setCompletionPending(false);
-					setPhase("completed");
-					playSound("complete");
-				} catch (completionError) {
-					console.error(completionError);
-					setError(
-						"Your final answer is saved, but the results could not be loaded. Try again.",
-					);
-				}
+				await finishOrAdvance();
 			}
 		} catch (error) {
 			console.error(error);
-
 			setError(
 				error instanceof Error ? error.message : "Unable to save your answer.",
 			);
@@ -317,16 +623,64 @@ export default function FlashcardDeckPage() {
 		}
 	};
 
-	const returnToDashboard = () => {
-		if (
-			phase === "studying" &&
-			!window.confirm(
-				"Are you sure you want to leave? Your current session will remain incomplete.",
-			)
-		) {
+	const submitObjectiveAnswer = () => {
+		if (!currentCard || !objectiveAnswer.trim()) return;
+
+		if (currentCard.type === "multiple_choice") {
+			const selectedOption = currentCard.options?.find(
+				(option) => option.id === objectiveAnswer,
+			);
+			const correctOption = currentCard.options?.find(
+				(option) => option.id === currentCard.correct_option_id,
+			);
+			const isCorrect =
+				Boolean(selectedOption) &&
+				selectedOption?.id === currentCard.correct_option_id;
+
+			void recordAnswer(
+				isCorrect,
+				selectedOption?.text ?? objectiveAnswer,
+				true,
+				correctOption?.text ?? currentCard.back,
+			);
 			return;
 		}
 
+		const submittedAnswer = objectiveAnswer.trim();
+		const isCorrect =
+			normalizeAnswer(submittedAnswer) === normalizeAnswer(currentCard.back);
+
+		void recordAnswer(isCorrect, submittedAnswer, true, currentCard.back);
+	};
+
+	const submitAnswer = (isCorrect: boolean) => {
+		if (!revealed || !currentCard) return;
+		void recordAnswer(
+			isCorrect,
+			isCorrect ? "Self-graded: correct" : "Self-graded: incorrect",
+			false,
+		);
+	};
+
+	const continueAfterFeedback = async () => {
+		if (!answerFeedback || submitting || completionPending) return;
+		setAnswerFeedback(null);
+		await finishOrAdvance();
+	};
+
+	const returnToDashboard = () => {
+		if (submitting || completionPending) return;
+
+		if (phase === "studying") {
+			setLeaveModalOpen(true);
+			return;
+		}
+
+		router.push("/dashboard");
+	};
+
+	const confirmLeaveSession = () => {
+		setLeaveModalOpen(false);
 		router.push("/dashboard");
 	};
 
@@ -337,7 +691,8 @@ export default function FlashcardDeckPage() {
 		playSound("reveal");
 	};
 
-	const progress = cards.length > 0 ? (reviewedCount / cards.length) * 100 : 0;
+	const progress =
+		studyCards.length > 0 ? (reviewedCount / studyCards.length) * 100 : 0;
 
 	if (loading) {
 		return (
@@ -403,9 +758,60 @@ export default function FlashcardDeckPage() {
 							<BookOpen size={28} />
 						</div>
 
-						<h1 className="mt-5 break-words text-2xl font-bold text-[#6F527F] dark:text-[#DFCAF4] sm:text-3xl">
-							{deck.title}
-						</h1>
+						{titleEditing ? (
+							<div className="mt-5 max-w-2xl">
+								<div className="flex flex-wrap items-center gap-2">
+									<input
+										type="text"
+										value={titleDraft}
+										onChange={(event) => setTitleDraft(event.target.value)}
+										onKeyDown={(event) => {
+											if (event.key === "Enter") void saveDeckTitle();
+											if (event.key === "Escape") cancelTitleEdit();
+										}}
+										autoFocus
+										maxLength={100}
+										aria-label="Flashcard deck title"
+										className="min-w-0 flex-1 rounded-xl border border-[#DCCBE8] bg-white px-3 py-2 text-xl font-bold text-[#6F527F] outline-none focus:border-[#9B7EBD] focus:ring-2 focus:ring-[#E9DDF4] dark:border-[#51405F] dark:bg-[#211B2A] dark:text-[#DFCAF4] sm:text-2xl"
+									/>
+									<button
+										type="button"
+										onClick={() => void saveDeckTitle()}
+										disabled={titleSaving}
+										className="inline-flex items-center gap-2 rounded-xl bg-[#795F9B] px-3 py-2 text-sm font-semibold text-white transition hover:bg-[#684D89] disabled:opacity-50"
+									>
+										<Save size={16} /> {titleSaving ? "Saving..." : "Save"}
+									</button>
+									<button
+										type="button"
+										onClick={cancelTitleEdit}
+										disabled={titleSaving}
+										aria-label="Cancel title edit"
+										className="inline-flex h-9 w-9 items-center justify-center rounded-xl border border-[#E7DDF0] text-[#795F9B] hover:bg-[#F8F3FC] disabled:opacity-50 dark:border-[#51405F] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+									>
+										<X size={17} />
+									</button>
+								</div>
+								{titleError && (
+									<p className="mt-2 text-sm text-[#A95F7D]">{titleError}</p>
+								)}
+							</div>
+						) : (
+							<div className="mt-5 flex flex-wrap items-center gap-3">
+								<h1 className="break-words text-2xl font-bold text-[#6F527F] dark:text-[#DFCAF4] sm:text-3xl">
+									{deck.title}
+								</h1>
+								<button
+									type="button"
+									onClick={openTitleEditor}
+									aria-label="Edit deck title"
+									title="Edit deck title"
+									className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-[#E7DDF0] text-[#795F9B] transition hover:bg-[#F8F3FC] dark:border-[#51405F] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+								>
+									<Pencil size={16} />
+								</button>
+							</div>
+						)}
 
 						{deck.description && (
 							<p className="mt-3 text-sm leading-relaxed text-[#887B91] dark:text-[#B8A8C6]">
@@ -414,45 +820,273 @@ export default function FlashcardDeckPage() {
 						)}
 
 						<div className="mt-6 border-t border-[#E7DDF0] pt-5 dark:border-[#51405F]">
-							<p className="text-sm text-[#887B91] dark:text-[#B8A8C6]">
-								{cards.length} flashcard
-								{cards.length === 1 ? "" : "s"}
-							</p>
+							<div className="flex flex-wrap items-center justify-between gap-3">
+								<div className="flex flex-wrap items-center gap-3">
+									<p className="text-sm text-[#887B91] dark:text-[#B8A8C6]">
+										{cards.length} flashcard{cards.length === 1 ? "" : "s"}
+									</p>
+									<button
+										type="button"
+										onClick={() => setShuffleEnabled((previous) => !previous)}
+										aria-pressed={shuffleEnabled}
+										className={`inline-flex items-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition ${shuffleEnabled ? "border-[#9B7EBD] bg-[#F1EAFB] text-[#6F527F] dark:bg-[#352B40] dark:text-[#DFCAF4]" : "border-[#E7DDF0] text-[#795F9B] hover:bg-[#F8F3FC] dark:border-[#51405F] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"}`}
+									>
+										<Shuffle size={14} />
+										Shuffle {shuffleEnabled ? "on" : "off"}
+									</button>
+								</div>
+								<button
+									type="button"
+									onClick={openCreateCard}
+									className="inline-flex items-center gap-2 rounded-xl bg-[#795F9B] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[#684D89]"
+								>
+									<Plus size={16} /> Add flashcard
+								</button>
+							</div>
+
+							{cardEditorOpen && (
+								<div className="mt-5 rounded-xl border border-[#DCCBE8] bg-[#FAF7FF] p-5 dark:border-[#51405F] dark:bg-[#211B2A]">
+									<div className="mb-4 flex items-center justify-between gap-3">
+										<h2 className="font-semibold text-[#6F527F] dark:text-[#DFCAF4]">
+											{editingCardId ? "Edit flashcard" : "Create flashcard"}
+										</h2>
+										<button
+											type="button"
+											onClick={() => {
+												setCardEditorOpen(false);
+												resetCardEditor();
+											}}
+											className="text-sm text-[#887B91] hover:text-[#6F527F] dark:text-[#B8A8C6]"
+										>
+											Cancel
+										</button>
+									</div>
+									<div className="grid gap-3 sm:grid-cols-2">
+										<label className="text-xs font-semibold text-[#795F9B] dark:text-[#DFCAF1]">
+											Card type
+											<select
+												value={cardType}
+												onChange={(event) =>
+													setCardType(event.target.value as FlashcardType)
+												}
+												className="mt-1 w-full rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm text-[#493C55] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+											>
+												<option value="standard">Standard</option>
+												<option value="multiple_choice">Multiple choice</option>
+												<option value="fill_blank">Fill in the blanks</option>
+												<option value="true_false">True or false</option>
+												<option value="definition_term">
+													Definition and term
+												</option>
+												<option value="custom">Custom</option>
+											</select>
+										</label>
+										<label className="text-xs font-semibold text-[#795F9B] dark:text-[#DFCAF1]">
+											Difficulty
+											<select
+												value={cardDifficulty}
+												onChange={(event) =>
+													setCardDifficulty(
+														event.target.value as FlashcardDifficulty,
+													)
+												}
+												className="mt-1 w-full rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm text-[#493C55] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+											>
+												<option value="easy">Easy</option>
+												<option value="medium">Medium</option>
+												<option value="hard">Hard</option>
+											</select>
+										</label>
+									</div>
+									<label className="mt-3 block text-xs font-semibold text-[#795F9B] dark:text-[#DFCAF1]">
+										Question / front
+										<textarea
+											value={cardFront}
+											onChange={(event) => setCardFront(event.target.value)}
+											rows={3}
+											className="mt-1 w-full resize-y rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm font-normal text-[#493C55] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+											placeholder="Enter the question"
+										/>
+									</label>
+									<label className="mt-3 block text-xs font-semibold text-[#795F9B] dark:text-[#DFCAF1]">
+										Answer / back
+										<textarea
+											value={cardBack}
+											onChange={(event) => setCardBack(event.target.value)}
+											rows={3}
+											className="mt-1 w-full resize-y rounded-lg border border-[#DCCBE8] bg-white px-3 py-2.5 text-sm font-normal text-[#493C55] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+											placeholder="Enter the answer"
+										/>
+									</label>
+									{cardType === "multiple_choice" && (
+										<div className="mt-4 space-y-2">
+											<p className="text-xs font-semibold text-[#795F9B] dark:text-[#DFCAF1]">
+												Options — select the correct answer
+											</p>
+											{cardOptions.map((option, index) => (
+												<div
+													key={option.id}
+													className="flex items-center gap-2"
+												>
+													<input
+														type="radio"
+														name="correct-option"
+														checked={correctOptionId === option.id}
+														onChange={() => setCorrectOptionId(option.id)}
+														aria-label={`Mark option ${index + 1} correct`}
+													/>
+													<input
+														value={option.text}
+														onChange={(event) =>
+															setCardOptions((previous) =>
+																previous.map((item) =>
+																	item.id === option.id
+																		? { ...item, text: event.target.value }
+																		: item,
+																),
+															)
+														}
+														placeholder={`Option ${index + 1}`}
+														className="min-w-0 flex-1 rounded-lg border border-[#DCCBE8] bg-white px-3 py-2 text-sm text-[#493C55] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+													/>
+													<button
+														type="button"
+														onClick={() => {
+															setCardOptions((previous) =>
+																previous.filter(
+																	(item) => item.id !== option.id,
+																),
+															);
+															if (correctOptionId === option.id)
+																setCorrectOptionId("");
+														}}
+														disabled={cardOptions.length <= 2}
+														className="rounded-lg px-2 py-2 text-xs text-[#A95F7D] disabled:opacity-30"
+													>
+														Remove
+													</button>
+												</div>
+											))}
+											<button
+												type="button"
+												onClick={() =>
+													setCardOptions((previous) => [
+														...previous,
+														{ id: crypto.randomUUID(), text: "" },
+													])
+												}
+												className="text-xs font-semibold text-[#795F9B] dark:text-[#DFCAF1]"
+											>
+												+ Add option
+											</button>
+										</div>
+									)}
+									{cardError && (
+										<p className="mt-3 text-sm text-[#A95F7D]">{cardError}</p>
+									)}
+									<div className="mt-4 flex justify-end">
+										<button
+											type="button"
+											onClick={saveCard}
+											disabled={cardSaving}
+											className="inline-flex items-center gap-2 rounded-xl bg-[#795F9B] px-5 py-2.5 text-sm font-semibold text-white disabled:opacity-50"
+										>
+											<Save size={16} />
+											{cardSaving
+												? "Saving..."
+												: editingCardId
+													? "Save changes"
+													: "Create card"}
+										</button>
+									</div>
+								</div>
+							)}
 
 							{cards.length === 0 ? (
-								<div className="mt-8 rounded-xl border border-dashed border-[#DCCBE8] bg-[#FAF7FF] p-8 text-center dark:border-[#51405F] dark:bg-[#211B2A]">
-									<BookOpen size={30} className="mx-auto text-[#9B7EBD]" />
-									<h2 className="mt-3 font-semibold text-[#6F527F] dark:text-[#DFCAF4]">
-										No flashcards available
-									</h2>
-									<p className="mt-2 text-sm text-[#887B91] dark:text-[#B8A8C6]">
-										Add flashcards to this deck before studying.
+								<div className="mt-5 rounded-xl border border-dashed border-[#DCCBE8] p-8 text-center dark:border-[#51405F]">
+									<BookOpen size={28} className="mx-auto text-[#9B7EBD]" />
+									<p className="mt-3 text-sm text-[#887B91] dark:text-[#B8A8C6]">
+										No flashcards yet. Add your first card above.
 									</p>
 								</div>
 							) : (
-								<div className="mt-8 rounded-xl border border-dashed border-[#DCCBE8] bg-[#FAF7FF] p-8 text-center dark:border-[#51405F] dark:bg-[#211B2A]">
-									<BookOpen size={30} className="mx-auto text-[#9B7EBD]" />
-									<h2 className="mt-3 font-semibold text-[#6F527F] dark:text-[#DFCAF4]">
-										Your study space
-									</h2>
-									<p className="mt-2 text-sm text-[#887B91] dark:text-[#B8A8C6]">
-										Review each question, reveal its answer, and evaluate your
-										understanding.
-									</p>
-
-									<button
-										type="button"
-										onClick={startStudySession}
-										disabled={submitting}
-										className="study-primary-button mt-6 inline-flex items-center justify-center gap-2 rounded-xl bg-[#795F9B] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#684D89] disabled:cursor-not-allowed disabled:opacity-50"
-									>
-										<BookOpen size={17} />
-										{submitting ? "Starting..." : "Start studying"}
-									</button>
+								<div className="mt-5 space-y-3">
+									{cards.map((card, index) => (
+										<article
+											key={card.id}
+											className="rounded-xl border border-[#E7DDF0] bg-white p-4 dark:border-[#51405F] dark:bg-[#2B2335]"
+										>
+											<div className="flex flex-wrap items-start justify-between gap-3">
+												<div className="min-w-0 flex-1">
+													<div className="mb-2 flex flex-wrap items-center gap-2">
+														<span className="rounded-full bg-[#F1EAFB] px-2.5 py-1 text-[10px] font-semibold uppercase text-[#795F9B] dark:bg-[#352B40] dark:text-[#DFCAF4]">
+															{card.type.replaceAll("_", " ")}
+														</span>
+														<span className="text-[10px] text-[#A397AC]">
+															{card.difficulty ?? "medium"}
+														</span>
+														<span className="text-[10px] text-[#A397AC]">
+															#{index + 1}
+														</span>
+													</div>
+													<p className="whitespace-pre-wrap break-words text-sm font-semibold text-[#6F527F] dark:text-[#DFCAF4]">
+														{card.front}
+													</p>
+													<p className="mt-2 whitespace-pre-wrap break-words text-xs text-[#887B91] dark:text-[#B8A8C6]">
+														{card.back}
+													</p>
+												</div>
+												<div className="flex shrink-0 items-center gap-1">
+													<button
+														type="button"
+														title="Edit card"
+														onClick={() => openEditCard(card)}
+														className="rounded-lg p-2 text-[#795F9B] hover:bg-[#F1EAFB] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+													>
+														<Pencil size={15} />
+													</button>
+													<button
+														type="button"
+														title="Duplicate card"
+														onClick={() => duplicateCard(card)}
+														disabled={cardSaving}
+														className="rounded-lg p-2 text-[#795F9B] hover:bg-[#F1EAFB] disabled:opacity-40 dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+													>
+														<Copy size={15} />
+													</button>
+													<button
+														type="button"
+														title="Delete card"
+														onClick={() => removeCard(card)}
+														disabled={cardSaving}
+														className="rounded-lg p-2 text-[#A95F7D] hover:bg-[#FFF5F7] disabled:opacity-40 dark:hover:bg-[#3B2633]"
+													>
+														<Trash2 size={15} />
+													</button>
+												</div>
+											</div>
+										</article>
+									))}
 								</div>
 							)}
+							{cardError && !cardEditorOpen && (
+								<p className="mt-3 text-sm text-[#A95F7D]">{cardError}</p>
+							)}
+							<div className="mt-6 border-t border-[#E7DDF0] pt-5 dark:border-[#51405F]">
+								<p className="text-sm text-[#887B91] dark:text-[#B8A8C6]">
+									When your cards are ready, start a study session.
+								</p>
+								<button
+									type="button"
+									onClick={startStudySession}
+									disabled={submitting || cards.length === 0}
+									className="study-primary-button mt-4 inline-flex items-center justify-center gap-2 rounded-xl bg-[#795F9B] px-6 py-3 text-sm font-semibold text-white transition hover:bg-[#684D89] disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									<BookOpen size={17} />
+									{submitting ? "Starting..." : "Start studying"}
+								</button>
+							</div>
 						</div>
-
 						{error && (
 							<p className="mt-4 text-center text-sm text-[#A95F7D]">{error}</p>
 						)}
@@ -467,12 +1101,29 @@ export default function FlashcardDeckPage() {
 									{deck.title}
 								</h1>
 								<p className="mt-1 text-xs text-[#887B91] dark:text-[#B8A8C6]">
-									Card {currentIndex + 1} of {cards.length}
+									Card {currentIndex + 1} of {studyCards.length}
 								</p>
 							</div>
 
-							<div className="shrink-0 text-right text-xs text-[#887B91] dark:text-[#B8A8C6]">
-								{reviewedCount} reviewed
+							<div className="flex shrink-0 items-center gap-3">
+								<span className="text-xs text-[#887B91] dark:text-[#B8A8C6]">
+									{reviewedCount} reviewed
+								</span>
+								<button
+									type="button"
+									onClick={shuffleRemainingCards}
+									disabled={
+										submitting ||
+										completionPending ||
+										Boolean(answerFeedback) ||
+										currentIndex >= studyCards.length - 1
+									}
+									title="Shuffle the current and remaining cards"
+									className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7DDF0] bg-white px-3 py-2 text-xs font-semibold text-[#795F9B] transition hover:bg-[#F8F3FC] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#51405F] dark:bg-[#241E2D] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+								>
+									<Shuffle size={14} />
+									Shuffle remaining
+								</button>
 							</div>
 						</div>
 
@@ -482,7 +1133,7 @@ export default function FlashcardDeckPage() {
 							aria-label="Study progress"
 							aria-valuenow={reviewedCount}
 							aria-valuemin={0}
-							aria-valuemax={cards.length}
+							aria-valuemax={studyCards.length}
 						>
 							<div
 								className="study-progress-fill h-full rounded-full bg-[#9B7EBD] dark:bg-[#B18BCF]"
@@ -504,22 +1155,121 @@ export default function FlashcardDeckPage() {
 								</span>
 							</div>
 
-							<div className="flex min-h-[260px] flex-col items-center justify-center py-10 text-center">
-								<p
-									key={revealed ? "answer" : "question"}
-									className="study-reveal whitespace-pre-wrap break-words text-xl font-semibold leading-relaxed text-[#6F527F] dark:text-[#DFCAF4] sm:text-2xl"
-								>
-									{revealed ? currentCard.back : currentCard.front}
+							<div className="flex min-h-[220px] flex-col items-center justify-center py-8 text-center">
+								<p className="mb-5 text-xl font-semibold leading-relaxed text-[#6F527F] dark:text-[#DFCAF4] sm:text-2xl">
+									{currentCard.front}
 								</p>
 
-								{revealed && (
-									<p className="mt-5 text-xs text-[#A397AC] dark:text-[#A99BB5]">
-										Answer revealed
-									</p>
+								{currentCard.type === "multiple_choice" && !answerFeedback && (
+									<div className="w-full space-y-2 text-left">
+										{(currentCard.options ?? []).map((option) => (
+											<button
+												key={option.id}
+												type="button"
+												onClick={() => setObjectiveAnswer(option.id)}
+												disabled={submitting}
+												className={`w-full rounded-xl border px-4 py-3 text-left text-sm transition ${
+													objectiveAnswer === option.id
+														? "border-[#9B7EBD] bg-[#F1EAFB] text-[#6F527F] dark:bg-[#352B40] dark:text-[#DFCAF4]"
+														: "border-[#E7DDF0] bg-white text-[#6F527F] hover:bg-[#FAF7FF] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+												}`}
+											>
+												{option.text}
+											</button>
+										))}
+									</div>
+								)}
+
+								{currentCard.type === "true_false" && !answerFeedback && (
+									<div className="grid w-full grid-cols-2 gap-3">
+										{["True", "False"].map((value) => (
+											<button
+												key={value}
+												type="button"
+												onClick={() => setObjectiveAnswer(value)}
+												disabled={submitting}
+												className={`rounded-xl border px-4 py-3 text-sm font-semibold transition ${
+													objectiveAnswer === value
+														? "border-[#9B7EBD] bg-[#F1EAFB] text-[#6F527F] dark:bg-[#352B40] dark:text-[#DFCAF4]"
+														: "border-[#E7DDF0] bg-white text-[#6F527F] hover:bg-[#FAF7FF] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+												}`}
+											>
+												{value}
+											</button>
+										))}
+									</div>
+								)}
+
+								{currentCard.type === "fill_blank" && !answerFeedback && (
+									<input
+										type="text"
+										value={objectiveAnswer}
+										onChange={(event) => setObjectiveAnswer(event.target.value)}
+										onKeyDown={(event) => {
+											if (event.key === "Enter") submitObjectiveAnswer();
+										}}
+										placeholder="Type your answer"
+										disabled={submitting}
+										className="w-full rounded-xl border border-[#DCCBE8] bg-white px-4 py-3 text-sm text-[#493C55] outline-none focus:border-[#9B7EBD] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#EEE7F5]"
+									/>
+								)}
+
+								{(currentCard.type === "standard" ||
+									currentCard.type === "definition_term" ||
+									currentCard.type === "custom") &&
+									revealed && (
+										<p className="whitespace-pre-wrap break-words text-lg font-medium text-[#887B91] dark:text-[#B8A8C6]">
+											{currentCard.back}
+										</p>
+									)}
+
+								{answerFeedback && (
+									<div className="w-full rounded-xl border border-[#DCCBE8] bg-[#FAF7FF] p-4 text-left dark:border-[#51405F] dark:bg-[#211B2A]">
+										<p
+											className={`text-sm font-semibold ${
+												answerFeedback.isCorrect
+													? "text-[#4C916B] dark:text-[#9DD5B2]"
+													: "text-[#A95F7D] dark:text-[#F0B6C7]"
+											}`}
+										>
+											{answerFeedback.isCorrect ? "Correct" : "Incorrect"}
+										</p>
+										<p className="mt-2 text-xs text-[#887B91] dark:text-[#B8A8C6]">
+											Your answer: {answerFeedback.userAnswer || "—"}
+										</p>
+										<p className="mt-1 whitespace-pre-wrap text-sm font-medium text-[#6F527F] dark:text-[#DFCAF4]">
+											Correct answer: {answerFeedback.correctAnswer}
+										</p>
+									</div>
 								)}
 							</div>
 
-							{!revealed ? (
+							{answerFeedback ? (
+								<button
+									type="button"
+									onClick={continueAfterFeedback}
+									disabled={submitting}
+									className="study-primary-button w-full rounded-xl bg-[#795F9B] px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-[#684D89] disabled:opacity-50"
+								>
+									{submitting
+										? "Saving..."
+										: currentIndex + 1 < studyCards.length
+											? "Continue"
+											: "Finish session"}
+								</button>
+							) : !completionPending &&
+							  (currentCard.type === "multiple_choice" ||
+									currentCard.type === "fill_blank" ||
+									currentCard.type === "true_false") ? (
+								<button
+									type="button"
+									onClick={submitObjectiveAnswer}
+									disabled={submitting || !objectiveAnswer.trim()}
+									className="study-primary-button w-full rounded-xl bg-[#795F9B] px-6 py-3.5 text-sm font-semibold text-white transition hover:bg-[#684D89] disabled:cursor-not-allowed disabled:opacity-50"
+								>
+									{submitting ? "Checking..." : "Submit answer"}
+								</button>
+							) : !completionPending && !revealed ? (
 								<button
 									type="button"
 									onClick={revealAnswer}
@@ -683,6 +1433,71 @@ export default function FlashcardDeckPage() {
 					</section>
 				)}
 			</div>
+			{leaveModalOpen && (
+				<div
+					className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 px-4 py-6 backdrop-blur-sm"
+					onClick={() => setLeaveModalOpen(false)}
+				>
+					<div
+						role="alertdialog"
+						aria-modal="true"
+						aria-labelledby="leave-session-title"
+						aria-describedby="leave-session-description"
+						onClick={(event) => event.stopPropagation()}
+						className="w-full max-w-md rounded-2xl border border-[#E7DDF0] bg-white p-6 shadow-2xl dark:border-[#51405F] dark:bg-[#241E2D] sm:p-7"
+					>
+						<div className="flex items-start gap-4">
+							<div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FFF5F7] text-[#A95F7D] dark:bg-[#3B2633] dark:text-[#F0B6C7]">
+								<Clock3 size={24} />
+							</div>
+
+							<div className="min-w-0 flex-1">
+								<h2
+									id="leave-session-title"
+									className="text-lg font-bold text-[#6F527F] dark:text-[#DFCAF4]"
+								>
+									Leave study session?
+								</h2>
+
+								<p
+									id="leave-session-description"
+									className="mt-2 text-sm leading-relaxed text-[#887B91] dark:text-[#B8A8C6]"
+								>
+									Are you sure you want to leave? Your current session will
+									remain incomplete.
+								</p>
+							</div>
+
+							<button
+								type="button"
+								onClick={() => setLeaveModalOpen(false)}
+								aria-label="Close confirmation"
+								className="rounded-lg p-1.5 text-[#887B91] transition hover:bg-[#F1EAFB] hover:text-[#6F527F] dark:text-[#B8A8C6] dark:hover:bg-[#352B40] dark:hover:text-[#DFCAF4]"
+							>
+								<X size={19} />
+							</button>
+						</div>
+
+						<div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+							<button
+								type="button"
+								onClick={() => setLeaveModalOpen(false)}
+								className="rounded-xl border border-[#E7DDF0] bg-white px-5 py-3 text-sm font-semibold text-[#795F9B] transition hover:bg-[#F8F3FC] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+							>
+								Stay in session
+							</button>
+
+							<button
+								type="button"
+								onClick={confirmLeaveSession}
+								className="rounded-xl bg-[#A95F7D] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#914B69] dark:bg-[#A95F7D] dark:hover:bg-[#914B69]"
+							>
+								Leave session
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</main>
 	);
 }

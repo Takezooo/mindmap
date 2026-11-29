@@ -142,6 +142,9 @@ export async function deleteFlashcardDeck(deckId: string) {
 export async function getFlashcards(deckId: string) {
 	const { supabase } = await getAuthenticatedUser();
 
+	// Verify that the deck belongs to the authenticated user.
+	await getFlashcardDeck(deckId);
+
 	const { data, error } = await supabase
 		.from("flashcards")
 		.select("*")
@@ -157,6 +160,9 @@ export async function getFlashcards(deckId: string) {
 export async function createFlashcard(input: CreateFlashcardInput) {
 	const { supabase } = await getAuthenticatedUser();
 
+	// Do not allow cards to be created in another user's deck.
+	await getFlashcardDeck(input.deck_id);
+
 	const { data, error } = await supabase
 		.from("flashcards")
 		.insert({
@@ -164,9 +170,11 @@ export async function createFlashcard(input: CreateFlashcardInput) {
 			source_map_id: input.source_map_id ?? null,
 			source_node_id: input.source_node_id ?? null,
 			type: input.type,
-			front: input.front.trim(),
-			back: input.back.trim(),
+			difficulty: input.difficulty ?? "medium",
+			front: input.front,
+			back: input.back,
 			options: input.options ?? [],
+			correct_option_id: input.correct_option_id ?? null,
 			position: input.position ?? 0,
 		})
 		.select()
@@ -180,16 +188,39 @@ export async function createFlashcard(input: CreateFlashcardInput) {
 export async function updateFlashcard(
 	cardId: string,
 	updates: Partial<
-		Pick<Flashcard, "type" | "front" | "back" | "options" | "position">
+		Pick<
+			Flashcard,
+			| "type"
+			| "difficulty"
+			| "front"
+			| "back"
+			| "options"
+			| "correct_option_id"
+			| "position"
+		>
 	>,
 ) {
 	const { supabase } = await getAuthenticatedUser();
+
+	// Resolve the card's deck and verify ownership before updating it.
+	const { data: existingCard, error: existingCardError } = await supabase
+		.from("flashcards")
+		.select("deck_id")
+		.eq("id", cardId)
+		.single();
+
+	if (existingCardError) throw existingCardError;
+
+	await getFlashcardDeck(existingCard.deck_id);
 
 	const payload: Record<string, unknown> = {
 		updated_at: new Date().toISOString(),
 	};
 
 	if (updates.type !== undefined) payload.type = updates.type;
+	if (updates.difficulty !== undefined) {
+		payload.difficulty = updates.difficulty;
+	}
 	if (updates.front !== undefined) payload.front = updates.front.trim();
 	if (updates.back !== undefined) payload.back = updates.back.trim();
 	if (updates.options !== undefined) payload.options = updates.options;
@@ -210,9 +241,71 @@ export async function updateFlashcard(
 export async function deleteFlashcard(cardId: string) {
 	const { supabase } = await getAuthenticatedUser();
 
+	// Resolve the card's deck and verify ownership before deleting it.
+	const { data: existingCard, error: existingCardError } = await supabase
+		.from("flashcards")
+		.select("deck_id")
+		.eq("id", cardId)
+		.single();
+
+	if (existingCardError) throw existingCardError;
+
+	await getFlashcardDeck(existingCard.deck_id);
+
 	const { error } = await supabase.from("flashcards").delete().eq("id", cardId);
 
 	if (error) throw error;
+}
+
+/**
+ * Creates a copy of an existing flashcard in the same deck.
+ * The copy keeps its map association but clears source_node_id so that
+ * map-generation duplicate detection does not mistake it for the original.
+ */
+export async function duplicateFlashcard(cardId: string) {
+	const { supabase } = await getAuthenticatedUser();
+
+	const { data: originalCard, error: cardError } = await supabase
+		.from("flashcards")
+		.select("*")
+		.eq("id", cardId)
+		.single();
+
+	if (cardError) throw cardError;
+
+	await getFlashcardDeck(originalCard.deck_id);
+
+	const { data: existingCards, error: positionError } = await supabase
+		.from("flashcards")
+		.select("position")
+		.eq("deck_id", originalCard.deck_id);
+
+	if (positionError) throw positionError;
+
+	const nextPosition =
+		Math.max(-1, ...(existingCards ?? []).map((card) => card.position ?? -1)) +
+		1;
+
+	const { data, error } = await supabase
+		.from("flashcards")
+		.insert({
+			deck_id: originalCard.deck_id,
+			source_map_id: originalCard.source_map_id,
+			source_node_id: null,
+			type: originalCard.type,
+			difficulty: originalCard.difficulty ?? "medium",
+			front: originalCard.front,
+			back: originalCard.back,
+			options: originalCard.options ?? [],
+			correct_option_id: originalCard.correct_option_id ?? null,
+			position: nextPosition,
+		})
+		.select()
+		.single();
+
+	if (error) throw error;
+
+	return data as Flashcard;
 }
 
 /* =========================================
@@ -415,7 +508,7 @@ export async function getFlashcardSessionSummary(
 	if (sessionError) throw sessionError;
 
 	const reviewedCards = session.correct_answers + session.incorrect_answers;
-	
+
 	const accuracy =
 		reviewedCards > 0
 			? Math.round((session.correct_answers / reviewedCards) * 100)

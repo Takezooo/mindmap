@@ -377,6 +377,30 @@ export default function Home() {
 								</li>
 							</ul>
 						</section>
+
+						<section>
+							<h3 className="popup-section-heading font-bold">
+								Patch v1.9
+							</h3>
+							<ul className="mt-2 list-disc space-y-1 pl-5">
+								<li>
+									Enhanced flashcard flexibility by adding more options for
+									managing and customizing flashcards.
+								</li>
+								<li>
+									Fixed child node positioning so newly added child nodes
+									correctly account for the parent node's resized dimensions.
+								</li>
+								<li>
+									Added flashcard shuffling, allowing users to randomize card
+									order before or during a study session.
+								</li>
+								<li>
+									Improved the study session exit experience by replacing the
+									default browser confirmation alert with a custom modal dialog.
+								</li>
+							</ul>
+						</section>
 					</div>
 				</InfoPopup>
 			)}
@@ -403,35 +427,13 @@ export default function Home() {
 								<ul className="space-y-3 text-sm">
 									<li className="flex items-start gap-3">
 										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>Fix the arrow connection bug.</span>
-									</li>
-									<li className="flex items-start gap-3">
-										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>Fix the Notepad automatic bullet list bug.</span>
-									</li>
-									<li className="flex items-start gap-3">
-										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>Fix the dashboard double-trigger issue.</span>
-									</li>
-									<li className="flex items-start gap-3">
-										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>Implement custom flashcard creation.</span>
-									</li>
-									<li className="flex items-start gap-3">
-										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>Implement flashcard deck shuffling.</span>
+										<span>Implement blue mode</span>
 									</li>
 									<li className="flex items-start gap-3">
 										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
 										<span>
-											Introduce a fill-in-the-blanks Quiz feature with a scoring
-											system.
-										</span>
-									</li>
-									<li className="flex items-start gap-3">
-										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>
-											Redesign the Add Description and Hide Description icons.
+											
+											Secret Feature
 										</span>
 									</li>
 								</ul>
