@@ -53,7 +53,10 @@ function shuffleFlashcards<T>(items: T[]): T[] {
 	const shuffled = [...items];
 	for (let index = shuffled.length - 1; index > 0; index -= 1) {
 		const randomIndex = Math.floor(Math.random() * (index + 1));
-		[shuffled[index], shuffled[randomIndex]] = [shuffled[randomIndex], shuffled[index]];
+		[shuffled[index], shuffled[randomIndex]] = [
+			shuffled[randomIndex],
+			shuffled[index],
+		];
 	}
 	return shuffled;
 }
@@ -70,6 +73,8 @@ export default function FlashcardDeckPage() {
 	const [titleDraft, setTitleDraft] = useState("");
 	const [titleSaving, setTitleSaving] = useState(false);
 	const [titleError, setTitleError] = useState("");
+
+	const [leaveModalOpen, setLeaveModalOpen] = useState(false);
 
 	const [phase, setPhase] = useState<StudyPhase>("ready");
 	const [sessionId, setSessionId] = useState<string | null>(null);
@@ -198,6 +203,22 @@ export default function FlashcardDeckPage() {
 
 		setSoundEnabled(savedPreference !== "off");
 	}, []);
+
+	useEffect(() => {
+		if (!leaveModalOpen) return;
+
+		const handleKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") {
+				setLeaveModalOpen(false);
+			}
+		};
+
+		window.addEventListener("keydown", handleKeyDown);
+
+		return () => {
+			window.removeEventListener("keydown", handleKeyDown);
+		};
+	}, [leaveModalOpen]);
 
 	const playSound = useCallback(
 		(type: SoundType) => {
@@ -473,7 +494,8 @@ export default function FlashcardDeckPage() {
 			completionPending ||
 			answerFeedback ||
 			currentIndex >= studyCards.length - 1
-		) return;
+		)
+			return;
 
 		setStudyCards((previous) => [
 			...previous.slice(0, currentIndex),
@@ -647,15 +669,18 @@ export default function FlashcardDeckPage() {
 	};
 
 	const returnToDashboard = () => {
-		if (
-			phase === "studying" &&
-			!window.confirm(
-				"Are you sure you want to leave? Your current session will remain incomplete.",
-			)
-		) {
+		if (submitting || completionPending) return;
+
+		if (phase === "studying") {
+			setLeaveModalOpen(true);
 			return;
 		}
 
+		router.push("/dashboard");
+	};
+
+	const confirmLeaveSession = () => {
+		setLeaveModalOpen(false);
 		router.push("/dashboard");
 	};
 
@@ -666,7 +691,8 @@ export default function FlashcardDeckPage() {
 		playSound("reveal");
 	};
 
-	const progress = studyCards.length > 0 ? (reviewedCount / studyCards.length) * 100 : 0;
+	const progress =
+		studyCards.length > 0 ? (reviewedCount / studyCards.length) * 100 : 0;
 
 	if (loading) {
 		return (
@@ -1080,11 +1106,18 @@ export default function FlashcardDeckPage() {
 							</div>
 
 							<div className="flex shrink-0 items-center gap-3">
-								<span className="text-xs text-[#887B91] dark:text-[#B8A8C6]">{reviewedCount} reviewed</span>
+								<span className="text-xs text-[#887B91] dark:text-[#B8A8C6]">
+									{reviewedCount} reviewed
+								</span>
 								<button
 									type="button"
 									onClick={shuffleRemainingCards}
-									disabled={submitting || completionPending || Boolean(answerFeedback) || currentIndex >= studyCards.length - 1}
+									disabled={
+										submitting ||
+										completionPending ||
+										Boolean(answerFeedback) ||
+										currentIndex >= studyCards.length - 1
+									}
 									title="Shuffle the current and remaining cards"
 									className="inline-flex items-center gap-1.5 rounded-lg border border-[#E7DDF0] bg-white px-3 py-2 text-xs font-semibold text-[#795F9B] transition hover:bg-[#F8F3FC] disabled:cursor-not-allowed disabled:opacity-40 dark:border-[#51405F] dark:bg-[#241E2D] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
 								>
@@ -1400,6 +1433,71 @@ export default function FlashcardDeckPage() {
 					</section>
 				)}
 			</div>
+			{leaveModalOpen && (
+				<div
+					className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 px-4 py-6 backdrop-blur-sm"
+					onClick={() => setLeaveModalOpen(false)}
+				>
+					<div
+						role="alertdialog"
+						aria-modal="true"
+						aria-labelledby="leave-session-title"
+						aria-describedby="leave-session-description"
+						onClick={(event) => event.stopPropagation()}
+						className="w-full max-w-md rounded-2xl border border-[#E7DDF0] bg-white p-6 shadow-2xl dark:border-[#51405F] dark:bg-[#241E2D] sm:p-7"
+					>
+						<div className="flex items-start gap-4">
+							<div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-[#FFF5F7] text-[#A95F7D] dark:bg-[#3B2633] dark:text-[#F0B6C7]">
+								<Clock3 size={24} />
+							</div>
+
+							<div className="min-w-0 flex-1">
+								<h2
+									id="leave-session-title"
+									className="text-lg font-bold text-[#6F527F] dark:text-[#DFCAF4]"
+								>
+									Leave study session?
+								</h2>
+
+								<p
+									id="leave-session-description"
+									className="mt-2 text-sm leading-relaxed text-[#887B91] dark:text-[#B8A8C6]"
+								>
+									Are you sure you want to leave? Your current session will
+									remain incomplete.
+								</p>
+							</div>
+
+							<button
+								type="button"
+								onClick={() => setLeaveModalOpen(false)}
+								aria-label="Close confirmation"
+								className="rounded-lg p-1.5 text-[#887B91] transition hover:bg-[#F1EAFB] hover:text-[#6F527F] dark:text-[#B8A8C6] dark:hover:bg-[#352B40] dark:hover:text-[#DFCAF4]"
+							>
+								<X size={19} />
+							</button>
+						</div>
+
+						<div className="mt-7 flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+							<button
+								type="button"
+								onClick={() => setLeaveModalOpen(false)}
+								className="rounded-xl border border-[#E7DDF0] bg-white px-5 py-3 text-sm font-semibold text-[#795F9B] transition hover:bg-[#F8F3FC] dark:border-[#51405F] dark:bg-[#2B2335] dark:text-[#DFCAF1] dark:hover:bg-[#352B40]"
+							>
+								Stay in session
+							</button>
+
+							<button
+								type="button"
+								onClick={confirmLeaveSession}
+								className="rounded-xl bg-[#A95F7D] px-5 py-3 text-sm font-semibold text-white transition hover:bg-[#914B69] dark:bg-[#A95F7D] dark:hover:bg-[#914B69]"
+							>
+								Leave session
+							</button>
+						</div>
+					</div>
+				</div>
+			)}
 		</main>
 	);
 }
