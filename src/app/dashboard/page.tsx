@@ -25,6 +25,7 @@ import {
 
 import { useRouter } from "next/navigation";
 import ThemeToggle from "@/components/theme/ThemeToggle";
+import PlantWidget from "@/components/PlantWidget";
 import { createClient } from "@/lib/supabase/client";
 import type { FlashcardDeck } from "@/types/flashcard";
 
@@ -1567,6 +1568,10 @@ export default function DashboardPage() {
 							</button>
 						</div>
 					</section>
+
+					{/* Study Plant */}
+
+					<PlantWidget />
 
 					{/* Recent Maps */}
 

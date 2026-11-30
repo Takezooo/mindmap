@@ -329,12 +329,10 @@ function MindMapFlow({
 				event.preventDefault();
 				event.stopPropagation();
 
-				const history = useMindMapStore.temporal.getState();
-
 				if (event.shiftKey) {
-					history.redo();
+					runHistoryAction("redo");
 				} else {
-					history.undo();
+					runHistoryAction("undo");
 				}
 
 				return;
@@ -345,7 +343,7 @@ function MindMapFlow({
 				event.preventDefault();
 				event.stopPropagation();
 
-				useMindMapStore.temporal.getState().redo();
+				runHistoryAction("redo");
 			}
 		}
 
@@ -394,6 +392,14 @@ function MindMapFlow({
 			window.removeEventListener("mindmap:map-loaded", handleMapLoaded);
 		};
 	}, [getNode, setCenter]);
+
+	function runHistoryAction(action: "undo" | "redo") {
+		const history = useMindMapStore.temporal.getState();
+
+		history[action]();
+
+		window.dispatchEvent(new CustomEvent("mindmap:history-replay"));
+	}
 
 	function handleToolbarPointerDown(event: React.PointerEvent<HTMLDivElement>) {
 		event.preventDefault();
@@ -585,7 +591,7 @@ function MindMapFlow({
 
 					<button
 						type="button"
-						onClick={() => useMindMapStore.temporal.getState().undo()}
+						onClick={() => runHistoryAction("undo")}
 						title="Undo"
 						aria-label="Undo"
 					>
@@ -594,7 +600,7 @@ function MindMapFlow({
 
 					<button
 						type="button"
-						onClick={() => useMindMapStore.temporal.getState().redo()}
+						onClick={() => runHistoryAction("redo")}
 						title="Redo"
 						aria-label="Redo"
 					>
