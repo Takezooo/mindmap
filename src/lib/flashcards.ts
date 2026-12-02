@@ -412,67 +412,42 @@ export async function recordFlashcardReview({
 	return data as FlashcardReview;
 }
 
-export async function completeFlashcardSession(sessionId: string) {
-	const { supabase, user } = await getAuthenticatedUser();
+export async function completeFlashcardSession(
+	sessionId: string,
+): Promise<FlashcardSession & { plant_reward: PlantGrowthReward }> {
+	const { supabase } = await getAuthenticatedUser();
 
-	const { data: session, error: sessionError } = await supabase
-		.from("flashcard_sessions")
-		.select("*")
-		.eq("id", sessionId)
-		.eq("user_id", user.id)
-		.single();
-
-	if (sessionError) throw sessionError;
-
-	if (session.completed_at) {
-		throw new Error("This study session has already been completed.");
-	}
-
-	const { data: reviews, error: reviewsError } = await supabase
-		.from("flashcard_reviews")
-		.select("is_correct, response_time_ms")
-		.eq("session_id", sessionId)
-		.eq("user_id", user.id);
-
-	if (reviewsError) throw reviewsError;
-
-	const correctAnswers = (reviews ?? []).filter(
-		(review) => review.is_correct,
-	).length;
-
-	const incorrectAnswers = (reviews ?? []).length - correctAnswers;
-
-	const score =
-		session.total_cards > 0
-			? Math.round((correctAnswers / session.total_cards) * 100)
-			: 0;
-
-	const completedAt = new Date();
-	const startedAt = new Date(session.started_at);
-
-	const durationSeconds = Math.max(
-		0,
-		Math.floor((completedAt.getTime() - startedAt.getTime()) / 1000),
+	const { data, error } = await supabase.rpc(
+		"complete_flashcard_session_and_award_plant_growth",
+		{
+			p_session_id: sessionId,
+		},
 	);
 
-	const { data, error } = await supabase
-		.from("flashcard_sessions")
-		.update({
-			correct_answers: correctAnswers,
-			incorrect_answers: incorrectAnswers,
-			score,
-			duration_seconds: durationSeconds,
-			completed_at: completedAt.toISOString(),
-		})
-		.eq("id", sessionId)
-		.eq("user_id", user.id)
-		.is("completed_at", null)
-		.select()
-		.single();
+	if (error) {
+		console.error("Failed to complete flashcard session:", error);
+		throw error;
+	}
 
-	if (error) throw error;
+	const result = data as {
+		success: boolean;
+		duplicate: boolean;
+		session: FlashcardSession;
+		plant_reward: PlantGrowthReward;
+	};
 
-	return data as FlashcardSession;
+	if (!result?.success || !result.session) {
+		throw new Error("Flashcard session completion failed.");
+	}
+
+	return {
+		...result.session,
+		plant_reward: result.plant_reward ?? {
+			success: false,
+			duplicate: false,
+			growth_awarded: 0,
+		},
+	};
 }
 
 export async function getFlashcardSessionHistory(deckId: string) {
@@ -642,3 +617,18 @@ export async function generateFlashcardsFromMap({
 		throw error;
 	}
 }
+
+export type PlantGrowthReward = {
+	success: boolean;
+	duplicate: boolean;
+	growth_awarded: number;
+	stage?: number;
+	growth_points?: number;
+	watering_points?: number;
+	recovery_points?: number;
+	glow_active?: boolean;
+	last_watered_at?: string | null;
+	pending_growth_bonus?: number;
+	daily_growth_awarded?: number | null;
+	next_requirement?: number;
+};

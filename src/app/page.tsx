@@ -134,7 +134,7 @@ export default function Home() {
 				/>
 			</div>
 			<div className="fixed bottom-5 left-5 z-30 flex items-center gap-2 sm:bottom-7 sm:left-8 text-sm font-medium">
-				v1.8.1
+				v2.0
 			</div>
 			<div className="fixed bottom-5 right-5 z-30 flex items-center gap-2 sm:bottom-7 sm:right-8">
 				<button
@@ -379,9 +379,7 @@ export default function Home() {
 						</section>
 
 						<section>
-							<h3 className="popup-section-heading font-bold">
-								Patch v1.9
-							</h3>
+							<h3 className="popup-section-heading font-bold">Patch v1.9</h3>
 							<ul className="mt-2 list-disc space-y-1 pl-5">
 								<li>
 									Enhanced flashcard flexibility by adding more options for
@@ -398,6 +396,38 @@ export default function Home() {
 								<li>
 									Improved the study session exit experience by replacing the
 									default browser confirmation alert with a custom modal dialog.
+								</li>
+							</ul>
+						</section>
+
+						<section>
+							<h3 className="popup-section-heading font-bold">Patch v2.0</h3>
+							<ul className="mt-2 list-disc space-y-1 pl-5">
+								<li>
+									Introduced a plant growth system that rewards users for
+									creating and improving mind maps.
+								</li>
+								<li>
+									Added plant progression, allowing plants to grow through
+									multiple stages as users earn Growth Points.
+								</li>
+								<li>
+									Introduced a watering system where consistent activity keeps
+									plants watered, while inactivity causes them to become dry.
+								</li>
+								<li>
+									Added a glow and recovery system for higher-stage plants,
+									rewarding consistent engagement and allowing users to restore
+									lost glow.
+								</li>
+								<li>
+									Integrated plant rewards with flashcard study sessions,
+									granting Growth Points upon completing a session regardless of
+									performance.
+								</li>
+								<li>
+									Added a daily Growth Point limit and drought penalties to
+									encourage consistent use and long-term engagement.
 								</li>
 							</ul>
 						</section>
@@ -427,14 +457,7 @@ export default function Home() {
 								<ul className="space-y-3 text-sm">
 									<li className="flex items-start gap-3">
 										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>Implement blue mode</span>
-									</li>
-									<li className="flex items-start gap-3">
-										<span className="roadmap-checkbox mt-0.5 inline-flex h-4 w-4 shrink-0 rounded" />
-										<span>
-											
-											Secret Feature
-										</span>
+										<span>Wala pa muna ulet...</span>
 									</li>
 								</ul>
 							</section>
