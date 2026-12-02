@@ -20,6 +20,8 @@ import {
 	VolumeX,
 	X,
 	XCircle,
+	Sprout,
+	Droplets,
 } from "lucide-react";
 
 import ThemeToggle from "@/components/theme/ThemeToggle";
@@ -45,6 +47,8 @@ import type {
 	FlashcardDifficulty,
 	FlashcardOption,
 } from "@/types/flashcard";
+
+import type { PlantGrowthReward } from "@/lib/flashcards";
 
 type StudyPhase = "ready" | "studying" | "completed";
 type SoundType = "reveal" | "correct" | "incorrect" | "complete";
@@ -97,6 +101,9 @@ export default function FlashcardDeckPage() {
 	const [incorrectCount, setIncorrectCount] = useState(0);
 
 	const [summary, setSummary] = useState<FlashcardSessionSummary | null>(null);
+	const [plantReward, setPlantReward] = useState<PlantGrowthReward | null>(
+		null,
+	);
 
 	const [cardStartedAt, setCardStartedAt] = useState<number | null>(null);
 	const [soundEnabled, setSoundEnabled] = useState(true);
@@ -470,6 +477,7 @@ export default function FlashcardDeckPage() {
 			setObjectiveAnswer("");
 			setAnswerFeedback(null);
 			setSummary(null);
+			setPlantReward(null);
 			setCompletionPending(false);
 			setCardStartedAt(Date.now());
 
@@ -515,6 +523,13 @@ export default function FlashcardDeckPage() {
 			setError("");
 
 			const completed = await completeFlashcardSession(sessionId);
+
+			// The RPC is idempotent, so retrying cannot award the reward twice.
+			setPlantReward(completed.plant_reward);
+
+			// Refresh plant data after successful server-side completion.
+			window.dispatchEvent(new Event("plant:refresh"));
+
 			const sessionSummary = await getFlashcardSessionSummary(completed.id);
 
 			setSummary(sessionSummary);
@@ -550,6 +565,13 @@ export default function FlashcardDeckPage() {
 
 		try {
 			const completed = await completeFlashcardSession(sessionId);
+
+			// Capture the actual amount awarded after applying the daily cap.
+			setPlantReward(completed.plant_reward);
+
+			// Notify the plant UI to reload its data.
+			window.dispatchEvent(new Event("plant:refresh"));
+
 			const sessionSummary = await getFlashcardSessionSummary(completed.id);
 
 			setSummary(sessionSummary);
@@ -1410,6 +1432,49 @@ export default function FlashcardDeckPage() {
 							{Math.floor(summary.duration_seconds / 60)}m{" "}
 							{summary.duration_seconds % 60}s
 						</div>
+
+						{plantReward && (
+							<div className="mt-6 rounded-2xl border border-[#C8E4D5] bg-[#F1FAF5] p-5 text-center dark:border-[#426B54] dark:bg-[#243A30]">
+								<div className="flex items-center justify-center gap-4">
+									<div className="relative flex h-16 w-16 items-center justify-center">
+										<Sprout
+											size={46}
+											className="animate-bounce text-[#4C916B] dark:text-[#9DD5B2]"
+										/>
+
+										<Droplets
+											size={19}
+											className="absolute -right-1 top-0 animate-pulse text-[#62A9D5]"
+										/>
+									</div>
+
+									<div className="text-left">
+										{plantReward.growth_awarded > 0 ? (
+											<>
+												<p className="text-xl font-bold text-[#4C916B] dark:text-[#9DD5B2]">
+													+{Number(plantReward.growth_awarded).toFixed(2)}{" "}
+													Growth Points
+												</p>
+
+												<p className="mt-1 text-xs text-[#668C75] dark:text-[#B1D8BF]">
+													Your plant received growth from this study session.
+												</p>
+											</>
+										) : (
+											<>
+												<p className="text-base font-bold text-[#668C75] dark:text-[#B1D8BF]">
+													No Growth Points awarded
+												</p>
+
+												<p className="mt-1 text-xs text-[#668C75] dark:text-[#B1D8BF]">
+													Your daily growth limit has been reached.
+												</p>
+											</>
+										)}
+									</div>
+								</div>
+							</div>
+						)}
 
 						<div className="mt-8 flex flex-col gap-3 sm:flex-row">
 							<button

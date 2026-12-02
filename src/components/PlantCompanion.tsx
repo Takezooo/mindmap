@@ -135,11 +135,14 @@ export default function PlantCompanion() {
 			if (
 				Number.isInteger(previousStage) &&
 				previousStage >= 1 &&
-				previousStage < nextPlant.stage &&
+				previousStage <= 10 &&
 				nextPlant.stage === previousStage + 1
 			) {
 				setTransitionFrom(previousStage);
 				setShowTransition(true);
+			} else {
+				setShowTransition(false);
+				setTransitionFrom(null);
 			}
 
 			window.localStorage.setItem(stageKey, String(nextPlant.stage));
@@ -231,17 +234,26 @@ export default function PlantCompanion() {
 	}
 
 	const stage = plant?.stage ?? 1;
+	const spriteStage = Math.min(stage, 11);
 	const wet = plant?.is_wet ?? false;
-	const state = wet ? "wet" : "dry";
+	const glowActive = plant?.effective_glow_active ?? false;
 
-	const transitionSrc =
-		transitionFrom !== null
-			? `/plant-animations/transition/${state}/stage${String(transitionFrom).padStart(2, "0")}_to_${String(stage).padStart(2, "0")}.png`
-			: "";
+	const spriteState = stage >= 11 && !glowActive ? "dry" : wet ? "wet" : "dry";
 
-	const idleSrc = `/plant-animations/idle/${state}/stage${String(stage).padStart(2, "0")}.png`;
+	const transitionIsValid =
+		transitionFrom !== null &&
+		transitionFrom >= 1 &&
+		transitionFrom <= 10 &&
+		stage <= 11 &&
+		stage === transitionFrom + 1;
 
-	const useTransition = showTransition && Boolean(transitionSrc);
+	const transitionSrc = transitionIsValid
+		? `/plant-animations/transition/${spriteState}/stage${String(transitionFrom).padStart(2, "0")}_to_${String(spriteStage).padStart(2, "0")}.png`
+		: "";
+
+	const idleSrc = `/plant-animations/idle/${spriteState}/stage${String(spriteStage).padStart(2, "0")}.png`;
+
+	const useTransition = showTransition && transitionIsValid;
 
 	if (loading) return null;
 
@@ -251,7 +263,7 @@ export default function PlantCompanion() {
 				<button
 					type="button"
 					onClick={toggleVisibility}
-					className="flex w-full items-center justify-between rounded-lg border border-[#E7DDF0] bg-white  text-sm transition hover:bg-[#F8F2FC] dark:border-[#51405F] dark:bg-[#30283C] dark:hover:bg-[#40334E]"
+					className="flex w-full items-center justify-between rounded-lg border border-[#E7DDF0] bg-white text-sm transition hover:bg-[#F8F2FC] dark:border-[#51405F] dark:bg-[#30283C] dark:hover:bg-[#40334E]"
 				>
 					<span className="flex items-center gap-2 font-medium text-[#795F9B] dark:text-[#E8D9F5]">
 						<Sprout size={17} />
@@ -296,8 +308,8 @@ export default function PlantCompanion() {
 						{plant && (
 							<PlantSprite
 								src={useTransition ? transitionSrc : idleSrc}
-								frames={useTransition ? 8 : stage <= 4 ? 1 : 8}
-								columns={useTransition || stage >= 5 ? 4 : 1}
+								frames={useTransition ? 8 : spriteStage <= 4 ? 1 : 8}
+								columns={useTransition || spriteStage >= 5 ? 4 : 1}
 								duration={useTransition ? 100 : 125}
 								loop={!useTransition}
 								onComplete={handleTransitionComplete}
@@ -320,7 +332,7 @@ export default function PlantCompanion() {
 
 						<div className="flex w-full items-center justify-between px-1">
 							<span className="text-xs font-semibold text-[#795F9B] dark:text-[#E8D9F5]">
-								Stage {stage}/11
+								Stage {stage}
 							</span>
 
 							<span
@@ -332,14 +344,60 @@ export default function PlantCompanion() {
 							</span>
 						</div>
 
-						<div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#EDE4F3] dark:bg-[#51405F]">
+						<div className="mt-2 flex w-full items-center justify-between text-[11px] text-[#887B91] dark:text-[#C0B2CA]">
+							<span>Growth</span>
+							<span>
+								{plant?.growth_points.toFixed(2)} /{" "}
+								{plant?.next_stage_requirement.toFixed(2)}
+							</span>
+						</div>
+
+						<div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#EDE4F3] dark:bg-[#51405F]">
 							<div
 								className="h-full rounded-full bg-gradient-to-r from-[#A8C49A] to-[#7FAD83] transition-all duration-500"
 								style={{
-									width: `${plant?.growth_points ?? 0}%`,
+									width: `${plant?.stage_progress ?? 0}%`,
 								}}
 							/>
 						</div>
+
+						{plant && plant.pending_growth_bonus > 0 && (
+							<p className="mt-2 w-full text-[11px] text-[#A27D4E]">
+								Next stage requirement includes a +30 drought penalty.
+							</p>
+						)}
+
+						{stage >= 11 && (
+							<div className="mt-3 w-full">
+								<div className="flex items-center justify-between text-[11px]">
+									<span className="font-medium text-[#795F9B] dark:text-[#E8D9F5]">
+										Plant glow
+									</span>
+									<span
+										className={glowActive ? "text-[#568C91]" : "text-[#A27D4E]"}
+									>
+										{glowActive ? "Active" : "Recovering"}
+									</span>
+								</div>
+
+								{!glowActive && (
+									<>
+										<div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-[#EDE4F3] dark:bg-[#51405F]">
+											<div
+												className="h-full rounded-full bg-gradient-to-r from-[#A8C49A] to-[#7FAD83] transition-all duration-500"
+												style={{
+													width: `${plant?.recovery_progress ?? 0}%`,
+												}}
+											/>
+										</div>
+										<p className="mt-1 text-[10px] text-[#887B91] dark:text-[#C0B2CA]">
+											{plant?.recovery_points.toFixed(2)} /{" "}
+											{plant?.recovery_requirement} recovery points
+										</p>
+									</>
+								)}
+							</div>
+						)}
 
 						{error && <p className="mt-2 text-xs text-[#A95F7D]">{error}</p>}
 					</div>
